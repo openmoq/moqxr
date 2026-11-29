@@ -259,6 +259,7 @@ struct ParsedProof {
     std::int64_t alg = 0, iat = 0, action = -1;
     std::string typ, type;
     std::vector<Bytes> ns;
+    bool has_ns = false;
     std::optional<Bytes> track;
     std::vector<std::int64_t> payload_labels;
 };
@@ -306,6 +307,7 @@ ParsedProof parse_proof(std::span<const std::uint8_t> bytes) {
                 if (key == 0) out.type = p.text();
                 else if (key == 1) out.action = p.integer();
                 else if (key == 2) {
+                    out.has_ns = true;
                     const auto n = p.array();
                     for (std::uint64_t k = 0; k < n; ++k) out.ns.push_back(p.bytes());
                 } else if (key == 3) out.track = p.bytes();
@@ -442,6 +444,19 @@ bool test_provider_called_once_so_ath_matches_the_presented_token() {
 
 }  // namespace
 
+// The draft wants the namespace field on every action that targets a namespace, even one with no
+// fields; only SETUP leaves it out.
+bool test_cwt_empty_namespace_is_still_sent_for_actions() {
+    const auto signer = DpopSigner::from_pem(kDraftKeyPem);
+    const Bytes token = {0xd1, 0x84};
+    const Bytes cti = {0x01};
+    const auto action = parse_proof(signer.sign_cwt({Action::kPublishNamespace, {}, std::nullopt}, token, 1, cti));
+    bool ok = expect(action.ok && action.has_ns && action.ns.empty(), "empty namespace is sent as an empty array");
+    const auto setup = parse_proof(signer.sign_cwt({Action::kClientSetup, {}, std::nullopt}, token, 1, cti));
+    ok &= expect(setup.ok && !setup.has_ns, "SETUP has no namespace field");
+    return ok;
+}
+
 int main() {
     bool ok = true;
     ok &= test_thumbprint_matches_draft_vector();
@@ -456,6 +471,7 @@ int main() {
     ok &= test_cwt_proof_contents_and_signature();
     ok &= test_cwt_setup_proof_uses_code_1_and_omits_resource();
     ok &= test_cwt_proof_rejects_bad_inputs();
+    ok &= test_cwt_empty_namespace_is_still_sent_for_actions();
     ok &= test_c4m02_credential_gets_cwt_proof_bound_to_its_token();
     ok &= test_provider_called_once_so_ath_matches_the_presented_token();
     return ok ? 0 : 1;
