@@ -126,9 +126,13 @@ std::vector<std::uint8_t> make_init_segment(std::uint32_t track_id,
         sample_entry = make_box(
             "mp4a",
             concat({audio_header,
+                    // ES_Descriptor (25 bytes): ES_ID, flags, a 17-byte
+                    // DecoderConfigDescriptor holding AudioSpecificConfig
+                    // (AAC-LC, 2 channels), and an SLConfigDescriptor.
                     make_box("esds", {0x00, 0x00, 0x00, 0x00, 0x03, 0x19, 0x00, 0x02,
                                       0x00, 0x04, 0x11, 0x40, 0x15, 0x00, 0x00, 0x00,
-                                      0x00, 0x00, 0x00, 0x00, 0x05, 0x02, 0x10, 0x10})}));
+                                      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                      0x05, 0x02, 0x10, 0x10, 0x06, 0x01, 0x02})}));
     } else {
         auto visual_header = std::vector<std::uint8_t>(78, 0);
         visual_header[24] = 0x01;
@@ -505,6 +509,32 @@ int main() {
         bool rejected = false;
         try { session.try_next_object(); } catch (const std::runtime_error&) { rejected = true; }
         ok &= expect(rejected, "LOC DASH rejects multiple sample descriptions before catalog");
+    }
+
+    {
+        // audio_group_frames: LOC DASH audio fills groups of N frames, with
+        // object IDs counting up inside each group.
+        LiveDashIngestSession session(16, openmoq::publisher::MediaPackaging::kLoc, 0,
+                                      openmoq::publisher::MsfVersion::k02, 3);
+        session.ingest("/ingest/audio", make_init_segment(1, "soun", true));
+        for (std::uint64_t i = 0; i < 7; ++i) {
+            session.ingest("/ingest/audio", make_dash_media_fragment(1, i * 512, {0x21, static_cast<std::uint8_t>(i)}));
+        }
+        const auto catalog = session.try_next_object();
+        ok &= expect(catalog && catalog->track_name == "catalog", "LOC DASH audio catalog first");
+        for (std::size_t i = 0; i < 7; ++i) {
+            const auto media = session.try_next_object();
+            ok &= expect(media && media->group_id == i / 3 && media->object_id == i % 3 && !media->properties.empty(),
+                         "LOC DASH audio groups hold audio_group_frames frames");
+        }
+        bool rejected = false;
+        try {
+            LiveDashIngestSession invalid(16, openmoq::publisher::MediaPackaging::kLoc, 0,
+                                          openmoq::publisher::MsfVersion::k02, 0);
+            invalid.ingest("/ingest/audio", make_init_segment(1, "soun", true));
+            static_cast<void>(invalid.try_next_object());
+        } catch (const std::runtime_error&) { rejected = true; }
+        ok &= expect(rejected, "LOC DASH refuses zero audio frames per group");
     }
 
     ok &= expect_chunked_decodes("4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n", "Wikipedia");

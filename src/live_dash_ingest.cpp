@@ -304,8 +304,9 @@ void ChunkedBodyDecoder::parse_available() {
 LiveDashIngestSession::LiveDashIngestSession(std::size_t queue_depth,
                                              MediaPackaging packaging,
                                              std::uint64_t initial_group_id,
-                                             MsfVersion msf_version)
-    : media_packaging_(packaging), msf_version_(msf_version), queue_depth_(queue_depth == 0 ? 1 : queue_depth) {
+                                             MsfVersion msf_version,
+                                             std::uint32_t audio_group_frames)
+    : media_packaging_(packaging), msf_version_(msf_version), audio_group_frames_(audio_group_frames), queue_depth_(queue_depth == 0 ? 1 : queue_depth) {
     if (initial_group_id > kMaxGroupId || initial_group_id > std::numeric_limits<std::size_t>::max()) {
         throw std::invalid_argument("DASH ingest initial Group ID exceeds 2^62-1");
     }
@@ -513,7 +514,7 @@ void LiveDashIngestSession::process_box_locked(PathState& path_state,
                 }
                 if (media_packaging_ == MediaPackaging::kLoc) {
                     try {
-                        loc_encoders_.emplace(track.track_name, std::make_shared<LocTrackEncoder>(track));
+                        loc_encoders_.emplace(track.track_name, std::make_shared<LocTrackEncoder>(track, audio_group_frames_));
                         track.packaging = "loc";
                         init_data = track_init_data_base64(path_state.init_bytes, track, index);
                     } catch (const std::exception& error) {
@@ -804,7 +805,8 @@ LiveObject LiveDashIngestSession::build_catalog_locked() {
 struct LiveDashIngestServer::Impl {
     explicit Impl(LiveDashIngestConfig server_config)
         : config(std::move(server_config)),
-          session(config.queue_depth, config.media_packaging, config.initial_group_id, config.msf_version) {}
+          session(config.queue_depth, config.media_packaging, config.initial_group_id, config.msf_version,
+                  config.audio_group_frames) {}
 
     LiveDashIngestConfig config;
     LiveDashIngestSession session;

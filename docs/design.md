@@ -113,8 +113,25 @@ old LOC-01 property IDs under the LOC-05 implementation.
 Cover batch MP4, live stdin, SRT, DASH, and caller-supplied encoded samples
 through the same sample-to-object mapping. For the first implementation use
 single-layer video, one ordered subgroup per GOP, and per-sample audio
-objects. Audio uses one sample per group for both audio-only and A/V publication;
-no alternate-track group alignment is advertised.
+objects. Audio uses one sample per group for both audio-only and A/V publication
+by default; no alternate-track group alignment is advertised.
+
+`--audio-group-frames <N>` (`PublisherConfig::audio_group_frames`) groups N
+audio frames instead. One frame per group means a stream per frame, because
+objects of different groups never share a subgroup stream: about 47 streams a
+second for 48 kHz AAC on each subscription, which costs a relay more than the
+audio bytes do. The setting is a frame count rather than a duration so group
+and object IDs are fixed by the input alone and cannot shift with timestamp
+jitter; 5 frames is about 107 ms of 48 kHz AAC or 100 ms of 20 ms Opus. Every
+object, not only object 0, keeps the codec configuration and codec string, so a
+cached or fetched object mid-group still initializes a decoder. The encoder
+marks the frame that fills a group (`MediaFragment::ends_group`), and the live
+stdin and SRT senders write it with the stream FIN, so grouping adds no
+latency. LL-DASH LOC goes through `publish_live_objects()`, whose LOC path
+ignores `LiveObject::final_in_subgroup`, so there a group still ends when the
+next one starts. CMAF and LOCMAF are not affected: on the live paths their
+audio joins the current video group, which LOCMAF recommends so audio and
+video can be tuned into together.
 
 Defer scalable-layer subgroups, datagrams, Secure Objects encryption/private
 properties, and automatic LOC-01 interoperability mode. Reject encrypted
@@ -125,9 +142,9 @@ so cached groups and late joins can initialize a decoder.
 
 Codec String travels with the codec configuration on every object, taken from
 the same `TrackDescription::codec` that the catalog publishes so the two
-cannot diverge. Audio already uses one object per group, so restricting it to
-group starts would save nothing there and only about 13 bytes on dependent
-video frames. Codec String is not sent as a Track Property: LOC-05 does not
+cannot diverge. Audio uses one object per group by default, so restricting it
+to group starts would save nothing there and only about 13 bytes on dependent
+video frames or grouped audio frames. Codec String is not sent as a Track Property: LOC-05 does not
 require it, and the catalog already carries the codec string per track. The
 codec configuration is, under MSF-02: PUBLISH and SUBSCRIBE_OK carry it as
 VIDEO_CONFIG or AUDIO_CONFIG (MSF-02 section 12.2), in addition to the copy on

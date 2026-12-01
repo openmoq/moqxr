@@ -271,6 +271,17 @@ std::uint32_t parse_video_alt_group(std::string_view value) {
     return alt_group;
 }
 
+std::uint32_t parse_audio_group_frames(std::string_view value) {
+    std::uint32_t frames = 0;
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), frames);
+    if (value.empty() || result.ec != std::errc{} || result.ptr != value.data() + value.size() || frames == 0 ||
+        frames > kMaxAudioGroupFrames) {
+        throw std::runtime_error("--audio-group-frames must be an integer from 1 to " +
+                                 std::to_string(kMaxAudioGroupFrames));
+    }
+    return frames;
+}
+
 std::size_t parse_retry_count(std::string_view value) {
     const int retries = parse_strict_int(value, "--retry");
     if (retries < 0) {
@@ -579,6 +590,8 @@ CliOptions parse_cli_options(int argc, char** argv) {
             initial_group_id_set = true;
         } else if (argument == "--video-alt-group") {
             options.video_alt_group = parse_video_alt_group(require_value("--video-alt-group"));
+        } else if (argument == "--audio-group-frames") {
+            options.audio_group_frames = parse_audio_group_frames(require_value("--audio-group-frames"));
         } else if (argument == "--publisher-priority") {
             try {
                 options.publisher_priorities = parse_publisher_priorities(require_value("--publisher-priority"));
@@ -682,6 +695,11 @@ CliOptions parse_cli_options(int argc, char** argv) {
         (options.stream_per_object || !options.split_cmaf_chunks)) {
         throw std::runtime_error("LOCMAF requires one chunk per object and one subgroup per group; "
                                  "--stream-per-object and --coalesce-cmaf-chunks are incompatible");
+    }
+
+    if (options.audio_group_frames != 1 && options.media_packaging != MediaPackaging::kLoc) {
+        throw std::runtime_error("--audio-group-frames requires --packaging loc; CMAF and LOCMAF audio "
+                                 "follows the video groups");
     }
 
     if (options.publisher_priorities) {
@@ -844,7 +862,7 @@ std::string build_usage(const char* argv0) {
            " [--dash-listen host:port] [--dash-path <prefix>] [--dash-queue-depth <count>]"
            " [--transport raw|webtransport] [--libmoq-backend auto|picoquic|mvfst|msquic] [--draft 16|18|21|22|23] [--namespace <value>] [--forward 0|1] [--timeout <seconds>]"
            " [--publish-catalog] [--sap] [--msf-timeline] [--coalesce-cmaf-chunks] [--stream-per-object] [--paced] [--loop] [--preannounce-tracks] [--moq-impl-id] [--dump-plan] [--print-msf-urls] [--emit-dir <dir>]"
-           " [--packaging cmaf|locmaf|loc] [--msf-version 01|02] [--vod] [--catalog-republish-interval <seconds>] [--initial-group-id <N|time>] [--video-alt-group <N>] [--drm-config <path>]"
+           " [--packaging cmaf|locmaf|loc] [--msf-version 01|02] [--vod] [--catalog-republish-interval <seconds>] [--initial-group-id <N|time>] [--video-alt-group <N>] [--audio-group-frames <N>] [--drm-config <path>]"
            " [--publisher-priority audio=N,video=N,catalog=N,other=N]"
            " [--endpoint host:port|moqt://host:port/path|https://host:port/path]... [--url moqt://host/path#msf:ns--track] [--alpn value] [--sni value]"
            " [--webtransport-allow-missing-reset-stream-at] [--quic-idle-timeout <ms>]"

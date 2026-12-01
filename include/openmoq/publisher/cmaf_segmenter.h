@@ -50,6 +50,11 @@ struct MediaFragment {
     PayloadBuffer payload;
     std::vector<ObjectProperty> properties{};
     std::optional<SourceSampleTiming> source_timing{};
+    // True when this object is the last one in its group, known as it is
+    // produced, so a live sender can end the subgroup with this object
+    // instead of waiting for the next group to start. False means unknown
+    // (the group ends when the next one starts).
+    bool ends_group = false;
 };
 
 struct SegmentedMp4 {
