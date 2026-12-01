@@ -10,13 +10,16 @@ namespace openmoq::publisher {
 
 class LocTrackEncoder {
 public:
-    explicit LocTrackEncoder(const TrackDescription& track);
+    // audio_group_frames: audio frames per group (1 = one frame per group).
+    // Video groups always start at an independent frame.
+    explicit LocTrackEncoder(const TrackDescription& track, std::uint32_t audio_group_frames = 1);
     std::vector<MediaFragment> encode(std::span<const EncodedSample> samples);
     // Retain object identity progression, but require a new independent frame.
     void require_random_access();
 private:
     TrackDescription track_;
     std::vector<std::uint8_t> config_;
+    std::uint32_t audio_group_frames_ = 1;
     std::uint64_t group_ = 0;
     std::uint64_t object_ = 0;
     bool started_ = false;

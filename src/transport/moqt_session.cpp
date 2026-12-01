@@ -3825,7 +3825,8 @@ TransportStatus serve_live_srt_object_until_admitted(
     const std::function<LiveSrtSchedulingOptions()>& scheduling_options,
     const std::function<TransportStatus()>& poll_control,
     const std::function<bool()>& remains_eligible,
-    bool* published) {
+    bool* published,
+    bool is_final_in_subgroup = false) {
     if (published != nullptr) {
         *published = false;
     }
@@ -3840,7 +3841,12 @@ TransportStatus serve_live_srt_object_until_admitted(
             .transport_priority = 255,
             .object_deadline = deadline_after(
                 object_available_at, effective_timeouts.object_ms),
-            .subgroup_deadline = std::nullopt,
+            // As in try_serve: only the object that ends the subgroup
+            // carries the subgroup deadline.
+            .subgroup_deadline = is_final_in_subgroup
+                                     ? deadline_after(object_available_at,
+                                                      effective_timeouts.subgroup_ms)
+                                     : std::nullopt,
         };
         sender.refresh_unadmitted_deadlines(
             object.group_id,
@@ -3855,7 +3861,7 @@ TransportStatus serve_live_srt_object_until_admitted(
             send_seq,
             object,
             true,
-            false,
+            is_final_in_subgroup,
             payload,
             current.delivery_timeouts,
             now_function,
@@ -3965,7 +3971,8 @@ public:
         const std::function<LiveSrtSchedulingOptions()>&
             scheduling_options,
         const std::function<bool()>& remains_eligible,
-        bool* published) {
+        bool* published,
+        bool is_final_in_subgroup = false) {
         return serve_live_srt_object_until_admitted(
             transport_,
             queue_,
@@ -3980,7 +3987,8 @@ public:
             scheduling_options,
             [this]() { return poll_control(); },
             remains_eligible,
-            published);
+            published,
+            is_final_in_subgroup);
     }
 
     TransportStatus finish_group(
@@ -7847,7 +7855,8 @@ TransportStatus exercise_live_srt_publish_flow_for_testing(
     std::uint64_t initial_object_timeout_ms,
     std::uint8_t initial_subscriber_priority,
     const NowFunction& now_function,
-    const std::function<void()>& after_queue_admission) {
+    const std::function<void()>& after_queue_admission,
+    bool final_in_subgroup) {
     std::atomic<bool> stop_requested = false;
     LiveSrtQueueAdapter queue(stop_requested);
     if (trigger_resource_limit) {
@@ -8088,7 +8097,8 @@ TransportStatus exercise_live_srt_publish_flow_for_testing(
             return live_object_matches_request_union(
                 object, draft, active_subscriptions);
         },
-        &published);
+        &published,
+        final_in_subgroup);
     if (!is_live_srt_resource_limit(status)) {
         return status;
     }
@@ -8656,7 +8666,8 @@ openmoq::publisher::LiveCatalog prepare_live_catalog(
     std::span<const std::uint8_t> init, MediaPackaging packaging,
     LiveLocmafEncoders& encoders, LiveLocEncoders& loc_encoders,
     std::optional<std::uint32_t> video_alt_group = std::nullopt,
-    MsfVersion msf_version = MsfVersion::k02) {
+    MsfVersion msf_version = MsfVersion::k02,
+    std::uint32_t audio_group_frames = 1) {
     if (packaging == MediaPackaging::kLoc) {
         openmoq::publisher::ParsedMp4 parsed;
         parsed.bytes.assign(init.begin(), init.end());
@@ -8664,7 +8675,8 @@ openmoq::publisher::LiveCatalog prepare_live_catalog(
         parsed.tracks = tracks;
         openmoq::publisher::validate_loc_init(parsed, true);
         for (auto& track : tracks) {
-            loc_encoders.emplace(track.track_name, std::make_unique<openmoq::publisher::LocTrackEncoder>(track));
+            loc_encoders.emplace(track.track_name,
+                                 std::make_unique<openmoq::publisher::LocTrackEncoder>(track, audio_group_frames));
             track.packaging = "loc";
         }
     }
@@ -8799,11 +8811,13 @@ std::string no_srt_tracks_message(MediaPackaging packaging) {
 }
 std::vector<openmoq::publisher::MediaFragment> encode_loc_fragments_for_testing(
     std::span<const openmoq::publisher::MediaFragment> fragments,
-    const std::vector<openmoq::publisher::TrackDescription>& tracks) {
+    const std::vector<openmoq::publisher::TrackDescription>& tracks,
+    std::uint32_t audio_group_frames) {
     LiveLocEncoders encoders;
     for (auto track : tracks) {
         track.timescale = 90000;
-        encoders.emplace(track.track_name, std::make_unique<openmoq::publisher::LocTrackEncoder>(track));
+        encoders.emplace(track.track_name,
+                         std::make_unique<openmoq::publisher::LocTrackEncoder>(track, audio_group_frames));
     }
     LiveSrtLocConverter converter(tracks, encoders);
     std::vector<openmoq::publisher::MediaFragment> result;
@@ -8961,11 +8975,12 @@ TransportStatus MoqtSession::publish_live(const LiveIngestOptions& ingest,
     openmoq::publisher::LiveCatalog live_catalog;
     try {
         live_catalog = prepare_live_catalog(tracks, synthetic_init, media_packaging_, locmaf_encoders, loc_encoders,
-                                            std::nullopt, msf_version_);
+                                            std::nullopt, msf_version_, audio_group_frames_);
         if (media_packaging_ == MediaPackaging::kLoc) {
             for (auto track : tracks) {
                 track.timescale = 90000;
-                loc_encoders[track.track_name] = std::make_unique<openmoq::publisher::LocTrackEncoder>(track);
+                loc_encoders[track.track_name] =
+                    std::make_unique<openmoq::publisher::LocTrackEncoder>(track, audio_group_frames_);
             }
         }
     } catch (const std::exception& error) {
@@ -9320,7 +9335,8 @@ TransportStatus MoqtSession::publish_live(const LiveIngestOptions& ingest,
                                    draft_version,
                                    active_subscriptions);
                     },
-                    &object_published);
+                    &object_published,
+                    fragment.ends_group);
             if (!write_status.ok) {
                 return write_status;
             }
@@ -10281,7 +10297,7 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
     openmoq::publisher::LiveCatalog live_catalog;
     try {
         live_catalog = prepare_live_catalog(tracks, init_segment, media_packaging_, locmaf_encoders, loc_encoders,
-                                            video_alt_group_, msf_version_);
+                                            video_alt_group_, msf_version_, audio_group_frames_);
     } catch (const std::runtime_error& error) {
         return TransportStatus::failure(std::string("live catalog build failed: ") + error.what());
     }
@@ -10955,7 +10971,7 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
             bool object_published = false;
             TransportStatus write_status = sender.serve(
                 transport_, draft_version, alias_it->second, send_seq,
-                object, true, stream_per_object, payload, delivery_timeouts,
+                object, true, stream_per_object || fragment.ends_group, payload, delivery_timeouts,
                 now_function_, &object_published,
                 {.subscriber = subscriber_priority_for_track(
                      active_subscriptions,

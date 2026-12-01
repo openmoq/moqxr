@@ -18,8 +18,11 @@ std::uint64_t microseconds(std::uint64_t ticks, std::uint32_t timescale) {
 }
 }
 
-LocTrackEncoder::LocTrackEncoder(const TrackDescription& track)
-    : track_(track), config_(loc_codec_config(track)) {
+LocTrackEncoder::LocTrackEncoder(const TrackDescription& track, std::uint32_t audio_group_frames)
+    : track_(track), config_(loc_codec_config(track)), audio_group_frames_(audio_group_frames) {
+    if (audio_group_frames == 0 || audio_group_frames > kMaxAudioGroupFrames) {
+        throw std::runtime_error("LOC audio group frames must be between 1 and " + std::to_string(kMaxAudioGroupFrames));
+    }
     if (track.timescale == 0) throw std::runtime_error("LOC requires a nonzero timescale");
     if (track.codec.empty()) throw std::runtime_error("LOC requires a codec string");
     track_.packaging = "loc";
@@ -32,6 +35,9 @@ void LocTrackEncoder::require_random_access() {
 std::vector<MediaFragment> LocTrackEncoder::encode(std::span<const EncodedSample> samples) {
     std::vector<MediaFragment> output;
     const bool video = track_.handler_type == "vide";
+    // Every audio frame is independently decodable, so an audio group may
+    // hold several frames. Other non-video tracks keep one frame per group.
+    const std::uint64_t frames_per_group = track_.handler_type == "soun" ? audio_group_frames_ : 1;
     for (const auto& sample : samples) {
         if (sample.track_name != track_.track_name || sample.timescale != track_.timescale) {
             throw std::runtime_error("LOC sample does not match track configuration");
@@ -51,7 +57,7 @@ std::vector<MediaFragment> LocTrackEncoder::encode(std::span<const EncodedSample
         }
         expected_decode_time_ = sample.decode_time + sample.duration;
         if (video && waiting_for_keyframe_ && !sample.independent) continue;
-        const bool new_group = !started_ || !video || sample.independent;
+        const bool new_group = !started_ || (video ? sample.independent : object_ >= frames_per_group);
         if (new_group) {
             if (started_) {
                 if (group_ == std::numeric_limits<std::size_t>::max()) throw std::runtime_error("LOC group ID overflow");
@@ -69,6 +75,10 @@ std::vector<MediaFragment> LocTrackEncoder::encode(std::span<const EncodedSample
         fragment.earliest_presentation_time_us = microseconds(static_cast<std::uint64_t>(sample.presentation_time), sample.timescale);
         fragment.duration_us = microseconds(sample.duration, sample.timescale);
         fragment.is_video_keyframe = video && sample.independent;
+        // A non-video group is full once it holds frames_per_group frames, so
+        // its last object is known as it is written. A video group ends at
+        // the next independent frame, which has not arrived yet.
+        fragment.ends_group = !video && object_ + 1 >= frames_per_group;
         fragment.has_sap_type = true;
         fragment.sap_type = sample.independent ? 1 : 0;
         fragment.payload.owned_bytes = sample.bytes;
@@ -103,7 +113,7 @@ PublishPlan prepare_loc_plan(const ParsedMp4& parsed, const PublisherConfig& con
     }
     std::map<std::string, LocTrackEncoder> encoders;
     for (auto& track : segmented.tracks) {
-        encoders.try_emplace(track.track_name, track);
+        encoders.try_emplace(track.track_name, track, config.audio_group_frames);
         track.packaging = "loc";
     }
     for (const auto& sample : samples) {

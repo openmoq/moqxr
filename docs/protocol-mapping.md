@@ -52,11 +52,17 @@ not enable MOQT-19. CMAF remains the default.
   repeated alongside the configuration. It is not sent as a Track Property.
   Tradeoff: each object grows by the string plus two bytes of ID and length,
   about 11 bytes for `mp4a.40.2` (roughly 4 kbps for 48 kHz AAC) and 13 for
-  `avc1.42001e`. Audio already uses one object per group, so emitting only at
-  group starts would save nothing there; for video it would save about 13 bytes
-  per dependent frame, but objects cached or fetched mid-group would no
-  longer carry the codec string.
-- Video uses one subgroup (zero) per GOP; audio uses one frame per group.
+  `avc1.42001e`. Audio uses one object per group by default, so emitting only
+  at group starts would save nothing there; for video, and for audio grouped
+  with `--audio-group-frames`, it would save the string on every object after
+  the first in each group, but objects cached or fetched mid-group would no
+  longer carry the codec string. Every object therefore keeps it.
+- Video uses one subgroup (zero) per GOP. Audio uses one frame per group by
+  default, or N frames per group with `--audio-group-frames <N>` (object IDs 0
+  to N-1 in subgroup zero). Every audio frame is independently decodable, so an
+  audio group can start at any frame. On the live stdin and SRT paths the frame
+  that fills a group is written with the stream FIN, and so is each audio frame
+  at the default N=1, instead of the stream ending when the next group starts.
 - Property IDs are sorted and delta-encoded using draft-18 vi64; value type
   follows the absolute ID parity. A property-bearing stream retains that framing
   for its lifetime. Duplicate IDs, type mismatches, oversized values/blocks,

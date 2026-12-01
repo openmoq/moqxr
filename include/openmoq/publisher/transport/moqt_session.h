@@ -185,6 +185,8 @@ public:
 
     void set_media_packaging(MediaPackaging packaging) { media_packaging_ = packaging; }
     void set_msf_version(MsfVersion version) { msf_version_ = version; }
+    // See PublisherConfig::audio_group_frames. Live stdin and SRT LOC only.
+    void set_audio_group_frames(std::uint32_t frames) { audio_group_frames_ = frames; }
 
     // See PublisherConfig::initial_group_id. publish_live() numbers live media
     // and catalog groups from at least this value on every draft; on draft 22
@@ -204,6 +206,7 @@ public:
 private:
     MediaPackaging media_packaging_ = MediaPackaging::kCmaf;
     MsfVersion msf_version_ = MsfVersion::k02;
+    std::uint32_t audio_group_frames_ = 1;
     openmoq::publisher::TrackProperties track_properties_;
     // Under MSF-02, records each LOC track's decoder configuration as its
     // VIDEO_CONFIG or AUDIO_CONFIG Track Property (MSF-02 section 12.2),
