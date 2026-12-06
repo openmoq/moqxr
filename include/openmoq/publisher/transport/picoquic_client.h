@@ -45,6 +45,7 @@ public:
     TransportStatus reset_stream(std::uint64_t stream_id,
                                  std::uint64_t error_code) override;
     std::string connection_id() const override;
+    std::optional<PathQuality> path_quality() const override;
     void note_delivery_timeout(std::chrono::milliseconds timeout) override;
     bool media_stream_expired(std::uint64_t stream_id) const override;
     std::vector<std::uint64_t> media_stream_expiry_events() const override;

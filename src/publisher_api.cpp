@@ -1167,8 +1167,10 @@ PublisherStats Publisher::stats() const {
         snapshot.objects_published = active->prior.objects + live_stats.objects_published;
         snapshot.groups_published = active->prior.groups + live_stats.groups_published;
     }
+    std::optional<transport::PathQuality> path_quality;
     if (active && active->transport) {
         snapshot.connection_id = active->transport->connection_id();
+        path_quality = active->transport->path_quality();
     }
     bool namespace_accepted = active && active->session && active->session->namespace_accepted();
 #ifdef OPENMOQ_HAS_LIBMOQ
@@ -1191,6 +1193,7 @@ PublisherStats Publisher::stats() const {
         .path = snapshot.path,
         .connection_id = snapshot.connection_id,
         .namespace_accepted = namespace_accepted,
+        .path_quality = path_quality,
         .last_error = snapshot.last_error,
     };
 }

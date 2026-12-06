@@ -44,6 +44,7 @@ using openmoq::publisher::draft_profile;
 using openmoq::publisher::transport::ConnectionState;
 using openmoq::publisher::transport::EndpointConfig;
 using openmoq::publisher::transport::FailureKind;
+using openmoq::publisher::transport::PathQuality;
 using openmoq::publisher::transport::PublisherTransport;
 using openmoq::publisher::transport::StreamDirection;
 using openmoq::publisher::transport::TlsConfig;
@@ -499,6 +500,9 @@ struct SubscribedTransport final : PublisherTransport {
     }
     TransportStatus reset_stream(std::uint64_t, std::uint64_t) override { return TransportStatus::success(); }
     std::string connection_id() const override { return "subscribed-test"; }
+    std::optional<PathQuality> path_quality() const override {
+        return PathQuality{.rtt_us = 25000, .cwin_bytes = 64000, .lost_packets = 3};
+    }
     TransportStatus close(std::uint64_t) override {
         record->closed = true;
         return TransportStatus::success();
@@ -593,12 +597,17 @@ bool test_stats_report_namespace_accepted() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     ok &= expect(publisher.stats().namespace_accepted, "expected the accepted namespace to show in stats()");
+    const auto quality = publisher.stats().path_quality;
+    ok &= expect(quality.has_value() && quality->rtt_us == 25000 && quality->cwin_bytes == 64000 &&
+                     quality->lost_packets == 3,
+                 "expected stats() to carry the transport's path quality during the session");
     ok &= expect(publisher.stats_json().find("\"namespaceAccepted\":true") != std::string::npos,
                  "expected stats_json() to report namespaceAccepted true");
     record->closed = true;  // the relay drops the connection
     publishing.join();
     ok &= expect(!publish_status.ok, "expected the publish to fail when the connection drops");
     ok &= expect(!publisher.stats().namespace_accepted, "expected no accepted namespace once the session ended");
+    ok &= expect(!publisher.stats().path_quality.has_value(), "expected no path quality once the session ended");
     return ok;
 }
 
