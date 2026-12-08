@@ -41,6 +41,15 @@ namespace {
 constexpr std::size_t kMediaAdmissionCapacity = 4ULL * 1024 * 1024;
 constexpr std::uint64_t kPeerStopErrorCode = 0x01;
 constexpr std::size_t kAppliedMediaPriorityHistoryCapacity = 256;
+
+#ifdef OPENMOQ_HAS_PICOQUIC
+// picoquic finds congestion controllers by name in a process-wide list. It is
+// filled before main(), so that clients on several threads only read it.
+[[maybe_unused]] const bool kCongestionControllersRegistered = [] {
+    picoquic_register_all_congestion_control_algorithms();
+    return true;
+}();
+#endif
 }
 
 struct PicoquicClient::Impl {
@@ -974,6 +983,17 @@ TransportStatus PicoquicClient::connect() {
     }
     if (endpoint_->idle_timeout_ms > 0) {
         picoquic_set_default_idle_timeout(impl_->quic, endpoint_->idle_timeout_ms);
+    }
+    if (!endpoint_->congestion_control.empty()) {
+        const auto* algorithm = picoquic_get_congestion_algorithm(endpoint_->congestion_control.c_str());
+        if (algorithm == nullptr) {
+            picoquic_free(impl_->quic);
+            impl_->quic = nullptr;
+            state_ = ConnectionState::kFailed;
+            return TransportStatus::failure("picoquic has no congestion controller named \"" +
+                                            endpoint_->congestion_control + "\"");
+        }
+        picoquic_set_default_congestion_algorithm(impl_->quic, algorithm);
     }
 
     // RFC 9221 negotiation is mandatory even for stream-only MOQT publishers.

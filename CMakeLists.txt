@@ -1163,6 +1163,15 @@ if(OPENMOQ_BUILD_TESTS)
         )
         add_test(NAME openmoq-publisher-picoquic-idle-timeout-tests COMMAND openmoq-publisher-picoquic-idle-timeout-tests)
 
+        add_executable(openmoq-publisher-congestion-control-tests
+            tests/congestion_control_test.cpp
+        )
+        target_link_libraries(openmoq-publisher-congestion-control-tests PRIVATE openmoq_publisher_lib)
+        target_include_directories(openmoq-publisher-congestion-control-tests PRIVATE
+            "${OPENMOQ_RESOLVED_PICOQUIC_SOURCE_DIR}/picoquic"
+        )
+        add_test(NAME openmoq-publisher-congestion-control-tests COMMAND openmoq-publisher-congestion-control-tests)
+
         if(OPENMOQ_PICOQUIC_THREAD_CHECK)
             target_compile_definitions(openmoq-publisher-picoquic-datagram-tests
                 PRIVATE PICOQUIC_WITH_THREAD_CHECK)
