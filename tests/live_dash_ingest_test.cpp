@@ -1345,5 +1345,16 @@ int main() {
         }
     }
 
+    {
+        // The media timeline needs the earliest presentation time of each object (MSF 02).
+        LiveDashIngestSession session(8, openmoq::publisher::MediaPackaging::kCmaf);
+        session.ingest("/ingest/video", make_init_segment(1));
+        session.ingest("/ingest/video", make_dash_media_fragment(1, 0, {0x11, 0x22, 0x33}));
+        static_cast<void>(session.try_next_object());  // catalog
+        const auto media_object = session.try_next_object();
+        ok &= expect(media_object.has_value() && media_object->earliest_presentation_time_us.has_value(),
+                     "expected DASH media objects to carry the earliest presentation time");
+    }
+
     return ok ? 0 : 1;
 }

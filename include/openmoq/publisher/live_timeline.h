@@ -39,6 +39,9 @@ public:
     std::vector<LiveObject> take_ready();
     // Releases every pending record regardless of the update floor.
     std::vector<LiveObject> flush();
+    // Releases the pending records of each timeline track that has seen no media
+    // for options.tick, so a track that stopped does not hold its records back.
+    std::vector<LiveObject> flush_idle();
 
 private:
     std::vector<LiveObject> convert(const std::string& track, std::vector<TimelineObject> objects) const;
@@ -47,6 +50,7 @@ private:
     std::vector<std::string> media_track_names_;
     std::vector<std::string> timeline_track_names_;
     std::map<std::string, TimelineBuilder> builders_;
+    std::map<std::string, std::chrono::steady_clock::time_point> last_observed_;
 };
 
 // Wraps a live source so it also publishes growing media timeline tracks. The

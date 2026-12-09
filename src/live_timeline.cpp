@@ -10,7 +10,10 @@ namespace openmoq::publisher {
 namespace {
 
 std::uint64_t media_time_ms(const LiveObject& object, MsfVersion version) {
-    return version == MsfVersion::k02 ? object.media_time_us / 1000 : (object.media_time_us + 500) / 1000;
+    if (version == MsfVersion::k02) {
+        return object.earliest_presentation_time_us.value_or(object.media_time_us) / 1000;
+    }
+    return (object.media_time_us + 500) / 1000;
 }
 
 LiveTimelineOptions with_defaults(LiveTimelineOptions options) {
@@ -57,6 +60,7 @@ void LiveTimelineFeeder::observe(const LiveObject& object) {
                                                            object.track_name) -
                                                  media_track_names_.begin()))
                                             : timeline_track_names_.front();
+    last_observed_[timeline_track] = options_.now();
     builders_.at(timeline_track)
         .add_record(media_time_ms(object, options_.msf_version), object.group_id, object.object_id,
                     options_.wallclock_ms(), 0);
@@ -97,20 +101,34 @@ std::vector<LiveObject> LiveTimelineFeeder::flush() {
     return out;
 }
 
+std::vector<LiveObject> LiveTimelineFeeder::flush_idle() {
+    std::vector<LiveObject> out;
+    const auto now = options_.now();
+    for (auto& [track, builder] : builders_) {
+        const auto observed_it = last_observed_.find(track);
+        if (observed_it == last_observed_.end() || now - observed_it->second < options_.tick) {
+            continue;
+        }
+        for (auto& object : convert(track, builder.finish())) {
+            out.push_back(std::move(object));
+        }
+    }
+    return out;
+}
+
 namespace {
 
 struct DecoratorState {
-    DecoratorState(LiveObjectSource inner_source, LiveTimelineFeeder timeline_feeder, LiveTimelineOptions opts)
-        : inner(std::move(inner_source)), feeder(std::move(timeline_feeder)), options(with_defaults(std::move(opts))) {
-        last_activity = options.now();
-    }
+    DecoratorState(LiveObjectSource inner_source, LiveTimelineFeeder timeline_feeder)
+        : inner(std::move(inner_source)), feeder(std::move(timeline_feeder)) {}
 
     std::mutex mutex;
     LiveObjectSource inner;
     LiveTimelineFeeder feeder;
-    LiveTimelineOptions options;
     std::deque<LiveObject> queue;
-    std::chrono::steady_clock::time_point last_activity;
+    // The source's closing catalog (ends_broadcast) has to be the last object, so
+    // it waits behind the timeline records flushed before it.
+    std::optional<LiveObject> held_end;
     bool flushed_at_end = false;
 
     void enqueue(std::vector<LiveObject> objects) {
@@ -119,27 +137,62 @@ struct DecoratorState {
         }
     }
 
-    std::optional<LiveObject> next() {
-        std::lock_guard<std::mutex> lock(mutex);
+    // Flushes once when the inner source is finished (or has no is_finished, where a
+    // nullopt means the end).
+    void flush_at_end_locked() {
+        if (!flushed_at_end) {
+            flushed_at_end = true;
+            enqueue(feeder.flush());
+        }
+    }
+
+    std::optional<LiveObject> next_queued() {
         if (!queue.empty()) {
             return pop();
         }
+        if (held_end) {
+            std::optional<LiveObject> end = std::move(held_end);
+            held_end.reset();
+            return end;
+        }
+        return std::nullopt;
+    }
+
+    std::optional<LiveObject> next() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (auto queued = next_queued()) {
+            return queued;
+        }
         std::optional<LiveObject> object = inner.next_object();
         if (object) {
-            last_activity = options.now();
+            if (object->ends_broadcast) {
+                flush_at_end_locked();
+                held_end = std::move(object);
+                return next_queued();
+            }
             feeder.observe(*object);
             enqueue(feeder.take_ready());
+            enqueue(feeder.flush_idle());
             return object;
         }
-        const bool inner_done = !inner.is_finished || inner.is_finished();
-        if (inner_done && !flushed_at_end) {
-            flushed_at_end = true;
-            enqueue(feeder.flush());
-        } else if (!inner_done && options.now() - last_activity >= options.tick) {
-            last_activity = options.now();
-            enqueue(feeder.flush());
+        if (!inner.is_finished || inner.is_finished()) {
+            flush_at_end_locked();
+        } else {
+            enqueue(feeder.flush_idle());
         }
-        return queue.empty() ? std::nullopt : std::optional<LiveObject>(pop());
+        return next_queued();
+    }
+
+    bool finished() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!queue.empty() || held_end) {
+            return false;
+        }
+        if (!inner.is_finished()) {
+            return false;
+        }
+        flush_at_end_locked();
+        return queue.empty();
     }
 
     LiveObject pop() {
@@ -166,13 +219,10 @@ LiveObjectSource with_msf_timeline(LiveObjectSource inner, const LiveTimelineOpt
     wrapped.catalog_mode = inner.catalog_mode;
     const bool inner_has_finished = static_cast<bool>(inner.is_finished);
 
-    auto state = std::make_shared<DecoratorState>(std::move(inner), std::move(feeder), options);
+    auto state = std::make_shared<DecoratorState>(std::move(inner), std::move(feeder));
     wrapped.next_object = [state]() { return state->next(); };
     if (inner_has_finished) {
-        wrapped.is_finished = [state]() {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            return state->queue.empty() && state->inner.is_finished();
-        };
+        wrapped.is_finished = [state]() { return state->finished(); };
     }
     return wrapped;
 }

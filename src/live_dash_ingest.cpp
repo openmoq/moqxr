@@ -584,6 +584,7 @@ void LiveDashIngestSession::process_box_locked(PathState& path_state,
                         .payload = std::move(fragment.payload.owned_bytes),
                         .final_in_subgroup = false,
                         .properties = std::move(fragment.properties),
+                        .earliest_presentation_time_us = fragment.earliest_presentation_time_us,
                     });
                 }
             }
@@ -697,6 +698,7 @@ void LiveDashIngestSession::process_box_locked(PathState& path_state,
         .media_duration_us = fragment.duration_us,
         .payload = std::move(fragment.payload.owned_bytes),
         .final_in_subgroup = false,
+        .earliest_presentation_time_us = fragment.earliest_presentation_time_us,
     });
 }
 

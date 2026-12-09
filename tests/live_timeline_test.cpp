@@ -203,5 +203,80 @@ int main() {
                      "expected the timeline track to start at the configured initial Group ID");
     }
 
+    {
+        // M1: the inner source finishing between two calls must not drop the pending records.
+        auto fake = std::make_shared<FakeInner>();
+        fake->script.push_back(media("video", 0, 0, 0));
+        auto clock = std::make_shared<Clock>();
+        LiveObjectSource source = with_msf_timeline(make_inner(fake, {"video"}), make_options(clock));
+        ok &= expect(source.next_object().has_value(), "expected the media object");
+        fake->finished = true;
+        ok &= expect(!source.is_finished(), "expected pending timeline records to keep the source open");
+        const auto last = source.next_object();
+        ok &= expect(last.has_value() && last->track_name == "timeline", "expected the pending records to be flushed");
+        ok &= expect(!source.next_object().has_value() && source.is_finished(), "expected the source to end after the flush");
+    }
+
+    {
+        // M2: a track that stops is flushed on its own idle time while another track keeps producing.
+        auto fake = std::make_shared<FakeInner>();
+        fake->script.push_back(media("audio", 0, 0, 0));
+        fake->script.push_back(media("video", 0, 0, 0));
+        auto clock = std::make_shared<Clock>();
+        LiveObjectSource source =
+            with_msf_timeline(make_inner(fake, {"video", "audio"}), make_options(clock, /*per_track=*/true));
+        ok &= expect(source.next_object().has_value() && source.next_object().has_value(), "expected both media objects");
+        clock->now += std::chrono::milliseconds(600);
+        fake->script.push_back(media("video", 1, 0, 300));
+        std::set<std::string> timeline_tracks;
+        for (int i = 0; i < 6; ++i) {
+            const auto object = source.next_object();
+            if (object && object->track_name.rfind("timeline_", 0) == 0) {
+                timeline_tracks.insert(object->track_name);
+            }
+        }
+        ok &= expect(timeline_tracks.count("timeline_audio") == 1,
+                     "expected the stopped audio track's pending records to be released on its own idle time");
+        ok &= expect(timeline_tracks.count("timeline_video") == 0,
+                     "expected the producing video track to keep waiting for its update floor");
+    }
+
+    {
+        // M3: MSF 02 media time is the floor of the earliest presentation time when the source supplies it.
+        auto fake = std::make_shared<FakeInner>();
+        LiveObject object = media("video", 0, 0, 1700);
+        object.earliest_presentation_time_us = 1500000;
+        fake->script.push_back(object);
+        fake->finished = true;
+        auto clock = std::make_shared<Clock>();
+        LiveObjectSource source = with_msf_timeline(make_inner(fake, {"video"}), make_options(clock));
+        std::string timeline_text;
+        while (auto next = source.next_object()) {
+            if (next->track_name == "timeline") {
+                timeline_text = text(*next);
+            }
+        }
+        ok &= expect(timeline_text == "[[1500,[0,0],1234]]",
+                     "expected the earliest presentation time to set the MSF 02 record time, got " + timeline_text);
+    }
+
+    {
+        // M5: the closing catalog must stay the last object, so timeline records are flushed before it.
+        auto fake = std::make_shared<FakeInner>();
+        fake->script.push_back(media("video", 0, 0, 0));
+        LiveObject closing = media("catalog", 5, 0, 0);
+        closing.ends_broadcast = true;
+        fake->script.push_back(closing);
+        fake->finished = true;
+        auto clock = std::make_shared<Clock>();
+        LiveObjectSource source = with_msf_timeline(make_inner(fake, {"catalog", "video"}), make_options(clock));
+        std::vector<std::string> order;
+        while (auto next = source.next_object()) {
+            order.push_back(next->track_name);
+        }
+        ok &= expect(order == std::vector<std::string>({"video", "timeline", "catalog"}),
+                     "expected the timeline flush before the closing catalog, which must be last");
+    }
+
     return ok ? 0 : 1;
 }
