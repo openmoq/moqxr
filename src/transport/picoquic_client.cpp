@@ -125,6 +125,9 @@ struct PicoquicClient::Impl {
     // Hex connection id captured in connect() before the packet loop starts;
     // picoquic_get_logging_cnxid may only run on the loop thread afterwards.
     std::string connection_id_hex;
+    // The path state, read on the packet loop thread after each send:
+    // picoquic may only be queried there.
+    std::optional<PathQuality> path_quality;
     std::string last_error;
     // What a failed connect() reports: see connect_failure_kind.h.
     FailureKind failure_kind = FailureKind::kRetryable;
@@ -849,6 +852,21 @@ int loop_callback(picoquic_quic_t* quic,
                 trace("packet loop after send");
             }
             std::lock_guard<std::mutex> lock(impl->mutex);
+            if (impl->cnx != nullptr) {
+                picoquic_path_quality_t quality{};
+                picoquic_get_default_path_quality(impl->cnx, &quality);
+                impl->path_quality = PathQuality{
+                    .rtt_us = quality.rtt,
+                    .rtt_min_us = quality.rtt_min,
+                    .cwin_bytes = quality.cwin,
+                    .bytes_in_flight = quality.bytes_in_transit,
+                    .pacing_rate_bytes_per_second = quality.pacing_rate,
+                    .sent_packets = quality.sent,
+                    .lost_packets = quality.lost,
+                    .timer_losses = quality.timer_losses,
+                    .spurious_losses = quality.spurious_losses,
+                };
+            }
             if (impl->disconnected) {
                 return PICOQUIC_NO_ERROR_TERMINATE_PACKET_LOOP;
             }
@@ -1486,6 +1504,18 @@ std::string PicoquicClient::connection_id() const {
 #endif
 }
 
+std::optional<PathQuality> PicoquicClient::path_quality() const {
+#ifndef OPENMOQ_HAS_PICOQUIC
+    return std::nullopt;
+#else
+    if (impl_ == nullptr) {
+        return std::nullopt;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->path_quality;
+#endif
+}
+
 void PicoquicClient::note_delivery_timeout(std::chrono::milliseconds timeout) {
 #ifdef OPENMOQ_HAS_PICOQUIC
     if (impl_ != nullptr) {
@@ -1640,6 +1670,8 @@ TransportStatus PicoquicClient::close(std::uint64_t application_error_code) {
             impl_->pending_media_activations.clear();
             impl_->media_streams_with_pending.clear();
             impl_->timed_out_media_streams.clear();
+            // A later connection reports its own path, not this one's.
+            impl_->path_quality.reset();
             impl_->condition.notify_all();
         }
     }

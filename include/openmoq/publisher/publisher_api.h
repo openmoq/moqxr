@@ -175,6 +175,10 @@ struct PublisherStats {
     // the libmoq backend, once its media sender is ready). False before the
     // answer, after a rejection, and once the session ends or is replaced.
     bool namespace_accepted = false;
+    // The latest reading of the current connection's path (rtt, congestion
+    // window, losses), on the raw QUIC transport. Empty with no connection,
+    // and on the WebTransport and libmoq backends.
+    std::optional<transport::PathQuality> path_quality;
     std::string last_error;
 };
 
