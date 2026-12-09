@@ -696,6 +696,8 @@ add_library(openmoq_publisher_lib
     src/moq_draft.cpp
     src/msf_catalog.cpp
     src/msf_url.cpp
+    src/msf_timeline_builder.cpp
+    src/live_timeline.cpp
     src/mp4_box.cpp
     src/publisher_api.cpp
     src/publisher_priority.cpp
@@ -965,6 +967,18 @@ if(OPENMOQ_BUILD_TESTS)
     target_link_libraries(openmoq-publisher-msf-url-tests PRIVATE openmoq_publisher_lib)
     add_test(NAME openmoq-publisher-msf-url-tests COMMAND openmoq-publisher-msf-url-tests)
 
+    add_executable(openmoq-publisher-timeline-builder-tests
+        tests/msf_timeline_builder_test.cpp
+    )
+    target_link_libraries(openmoq-publisher-timeline-builder-tests PRIVATE openmoq_publisher_lib)
+    add_test(NAME openmoq-publisher-timeline-builder-tests COMMAND openmoq-publisher-timeline-builder-tests)
+
+    add_executable(openmoq-publisher-live-timeline-tests
+        tests/live_timeline_test.cpp
+    )
+    target_link_libraries(openmoq-publisher-live-timeline-tests PRIVATE openmoq_publisher_lib)
+    add_test(NAME openmoq-publisher-live-timeline-tests COMMAND openmoq-publisher-live-timeline-tests)
+
     add_executable(openmoq-publisher-cli-tests
         tests/cli_options_test.cpp
     )
@@ -1162,6 +1176,15 @@ if(OPENMOQ_BUILD_TESTS)
             OPENMOQ_PICOQUIC_SOURCE_DIR="${OPENMOQ_RESOLVED_PICOQUIC_SOURCE_DIR}"
         )
         add_test(NAME openmoq-publisher-picoquic-idle-timeout-tests COMMAND openmoq-publisher-picoquic-idle-timeout-tests)
+
+        add_executable(openmoq-publisher-congestion-control-tests
+            tests/congestion_control_test.cpp
+        )
+        target_link_libraries(openmoq-publisher-congestion-control-tests PRIVATE openmoq_publisher_lib)
+        target_include_directories(openmoq-publisher-congestion-control-tests PRIVATE
+            "${OPENMOQ_RESOLVED_PICOQUIC_SOURCE_DIR}/picoquic"
+        )
+        add_test(NAME openmoq-publisher-congestion-control-tests COMMAND openmoq-publisher-congestion-control-tests)
 
         if(OPENMOQ_PICOQUIC_THREAD_CHECK)
             target_compile_definitions(openmoq-publisher-picoquic-datagram-tests

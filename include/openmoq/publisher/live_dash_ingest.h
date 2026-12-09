@@ -67,6 +67,10 @@ struct LiveDashIngestConfig {
     std::size_t max_body_size = 256 * 1024 * 1024;
     MediaPackaging media_packaging = MediaPackaging::kCmaf;
     MsfVersion msf_version = MsfVersion::k02;
+    // List MSF media timeline track(s) in the catalog. The timeline objects are
+    // produced by wrapping source() with with_msf_timeline().
+    bool msf_timeline = false;
+    bool msf_timeline_per_track = false;
     // MoqTransport section 2.5: the first Group ID of every track this ingest
     // numbers (media and catalog), so a restarted publisher can start above
     // the groups it used before. See PublisherConfig::initial_group_id.
@@ -89,6 +93,9 @@ public:
 
     void ingest(std::string path, std::span<const std::uint8_t> bytes);
     void close();
+
+    // Lists media timeline track(s) in the catalog; call before source().
+    void enable_msf_timeline(bool per_track);
 
     bool wait_for_tracks(std::chrono::milliseconds first_track_timeout,
                          std::chrono::milliseconds settle_timeout);
@@ -156,6 +163,8 @@ private:
     std::set<std::string> video_tracks_started_in_group_;
     bool shared_media_group_started_ = false;
     bool catalog_dirty_ = false;
+    bool msf_timeline_ = false;
+    bool msf_timeline_per_track_ = false;
     bool closed_ = false;
     mutable std::mutex mutex_;
     std::condition_variable cv_;

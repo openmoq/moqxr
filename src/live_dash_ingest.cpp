@@ -1,4 +1,6 @@
 #include "openmoq/publisher/live_dash_ingest.h"
+#include "openmoq/publisher/live_timeline.h"
+#include "openmoq/publisher/msf_timeline_builder.h"
 #include "loc_packager.h"
 
 #include "openmoq/publisher/cmsf_packager.h"
@@ -315,6 +317,12 @@ LiveDashIngestSession::LiveDashIngestSession(std::size_t queue_depth,
     shared_media_group_id_ = initial_group_id_;
 }
 
+void LiveDashIngestSession::enable_msf_timeline(bool per_track) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    msf_timeline_ = true;
+    msf_timeline_per_track_ = per_track;
+}
+
 void LiveDashIngestSession::ingest(std::string path, std::span<const std::uint8_t> bytes) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!encoding_error_.empty()) return;
@@ -578,6 +586,7 @@ void LiveDashIngestSession::process_box_locked(PathState& path_state,
                         .payload = std::move(fragment.payload.owned_bytes),
                         .final_in_subgroup = false,
                         .properties = std::move(fragment.properties),
+                        .earliest_presentation_time_us = fragment.earliest_presentation_time_us,
                     });
                 }
             }
@@ -691,6 +700,7 @@ void LiveDashIngestSession::process_box_locked(PathState& path_state,
         .media_duration_us = fragment.duration_us,
         .payload = std::move(fragment.payload.owned_bytes),
         .final_in_subgroup = false,
+        .earliest_presentation_time_us = fragment.earliest_presentation_time_us,
     });
 }
 
@@ -788,6 +798,17 @@ LiveObject LiveDashIngestSession::build_catalog_locked() {
         msf_catalog.tracks.push_back(std::move(msf_track));
     }
 
+    if (msf_timeline_ && !tracks_.empty()) {
+        std::vector<std::string> media_track_names;
+        for (const auto& registered : tracks_) {
+            media_track_names.push_back(registered.description.track_name);
+        }
+        for (const auto& timeline : live_timeline_catalog_tracks(
+                 media_track_names, msf_timeline_per_track_, static_cast<std::uint32_t>(tracks_.size()) + 1)) {
+            msf_catalog.tracks.push_back(make_msf_track(timeline, /*is_live=*/true, std::nullopt, 0, msf_version_));
+        }
+    }
+
     const std::string payload = serialize_catalog(msf_catalog);
     // A fresh group per emission keeps re-published catalogs (a new track set)
     // from colliding with the object IDs of an already-delivered catalog.
@@ -806,7 +827,11 @@ struct LiveDashIngestServer::Impl {
     explicit Impl(LiveDashIngestConfig server_config)
         : config(std::move(server_config)),
           session(config.queue_depth, config.media_packaging, config.initial_group_id, config.msf_version,
-                  config.audio_group_frames) {}
+                  config.audio_group_frames) {
+        if (config.msf_timeline) {
+            session.enable_msf_timeline(config.msf_timeline_per_track);
+        }
+    }
 
     LiveDashIngestConfig config;
     LiveDashIngestSession session;

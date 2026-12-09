@@ -68,6 +68,8 @@ struct PublisherConfig {
     bool moq_impl_id = false;
     bool include_sap = false;
     bool include_msf_timeline = false;
+    // With include_msf_timeline: one timeline track per media track instead of one shared track.
+    bool msf_timeline_per_track = false;
     bool split_cmaf_chunks = true;
     bool live_stream_per_object = false;
     bool paced = false;
@@ -190,6 +192,10 @@ struct PublisherStats {
     // the libmoq backend, once its media sender is ready). False before the
     // answer, after a rejection, and once the session ends or is replaced.
     bool namespace_accepted = false;
+    // The latest reading of the current connection's path (rtt, congestion
+    // window, losses), on the raw QUIC transport. Empty with no connection,
+    // and on the WebTransport and libmoq backends.
+    std::optional<transport::PathQuality> path_quality;
     std::string last_error;
 };
 

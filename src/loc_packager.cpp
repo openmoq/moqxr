@@ -123,6 +123,7 @@ PublishPlan prepare_loc_plan(const ParsedMp4& parsed, const PublisherConfig& con
     if (segmented.fragments.empty()) throw std::runtime_error("LOC input has no decodable samples");
     return build_publish_plan(segmented, config.draft_version, config.include_sap,
                               config.include_msf_timeline, config.vod, config.drm_systems,
-                              config.msf_version);
+                              config.msf_version, config.msf_timeline_per_track,
+                              config.paced && !config.loop && !config.vod);
 }
 } // namespace openmoq::publisher

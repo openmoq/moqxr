@@ -346,7 +346,9 @@ PreparedPublish Publisher::prepare_file(const std::filesystem::path& path) const
                                    config_.include_msf_timeline,
                                    config_.vod,
                                    config_.drm_systems,
-                                   config_.msf_version),
+                                   config_.msf_version,
+                                   config_.msf_timeline_per_track,
+                                   config_.paced && !config_.loop && !config_.vod),
     });
 }
 
@@ -373,7 +375,9 @@ PreparedPublish Publisher::prepare_stream(std::istream& input, std::string_view 
                                    config_.include_msf_timeline,
                                    config_.vod,
                                    config_.drm_systems,
-                                   config_.msf_version),
+                                   config_.msf_version,
+                                   config_.msf_timeline_per_track,
+                                   config_.paced && !config_.loop && !config_.vod),
     });
 }
 
@@ -414,6 +418,10 @@ transport::TransportStatus Publisher::publish(const PreparedPublish& prepared,
         if (endpoint.idle_timeout_ms != 0) {
             return transport::TransportStatus::failure(
                 "--quic-idle-timeout is not supported by the libmoq publishing backend");
+        }
+        if (!endpoint.congestion_control.empty()) {
+            return transport::TransportStatus::failure(
+                "--cc-algo is not supported by the libmoq publishing backend");
         }
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
@@ -730,6 +738,7 @@ transport::TransportStatus Publisher::publish_live(const LiveIngestConfig& inges
         active->session->set_publisher_priorities(config_.publisher_priorities);
         active->session->set_initial_group_id(config_.initial_group_id);
         active->session->set_video_alt_group(config_.video_alt_group);
+        active->session->set_msf_timeline(config_.include_msf_timeline, config_.msf_timeline_per_track);
 
         if (!set_active_session(active, resolved_endpoint, true)) {
             return transport::TransportStatus::success();
@@ -1174,8 +1183,10 @@ PublisherStats Publisher::stats() const {
         snapshot.objects_published = active->prior.objects + live_stats.objects_published;
         snapshot.groups_published = active->prior.groups + live_stats.groups_published;
     }
+    std::optional<transport::PathQuality> path_quality;
     if (active && active->transport) {
         snapshot.connection_id = active->transport->connection_id();
+        path_quality = active->transport->path_quality();
     }
     bool namespace_accepted = active && active->session && active->session->namespace_accepted();
 #ifdef OPENMOQ_HAS_LIBMOQ
@@ -1198,6 +1209,7 @@ PublisherStats Publisher::stats() const {
         .path = snapshot.path,
         .connection_id = snapshot.connection_id,
         .namespace_accepted = namespace_accepted,
+        .path_quality = path_quality,
         .last_error = snapshot.last_error,
     };
 }

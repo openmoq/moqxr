@@ -193,6 +193,14 @@ public:
     // a larger migration floor still wins. Above kMaxGroupId it fails.
     void set_initial_group_id(std::uint64_t group_id) { initial_group_id_ = group_id; }
 
+    // Publishes growing media timeline tracks (MSF section 7.3) next to the live
+    // media: one shared timeline track, or one per media track with per_track.
+    // Live stdin and SRT input only.
+    void set_msf_timeline(bool enabled, bool per_track) {
+        msf_timeline_ = enabled;
+        msf_timeline_per_track_ = per_track;
+    }
+
     // See PublisherConfig::video_alt_group. Live stdin only: SRT callers are
     // independent sources, not alternates of one another.
     void set_video_alt_group(std::optional<std::uint32_t> alt_group) { video_alt_group_ = alt_group; }
@@ -278,6 +286,8 @@ private:
     std::uint64_t live_resume_group_floor_ = 0;
     std::uint64_t initial_group_id_ = 0;
     std::optional<std::uint32_t> video_alt_group_;
+    bool msf_timeline_ = false;
+    bool msf_timeline_per_track_ = false;
     std::unordered_map<std::string, std::uint64_t> last_group_by_track_;
     std::unordered_map<std::string, std::pair<std::size_t, std::size_t>> largest_sent_by_track_;
     std::atomic<bool> stop_requested_{false};

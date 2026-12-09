@@ -73,6 +73,10 @@ struct EndpointConfig {
     // the picoquic default of 30 s and a 5 s keepalive on raw QUIC. A very small
     // value fails every handshake: the CLI accepts 1000 ms and up.
     std::uint32_t idle_timeout_ms = 0;
+    // The congestion controller, by its picoquic name: newreno, cubic, dcubic,
+    // fast, bbr, bbr1, prague or c4. connect() fails on a name that picoquic
+    // does not have. Empty keeps the picoquic default, newreno.
+    std::string congestion_control;
 };
 
 struct TlsConfig {
@@ -112,6 +116,21 @@ enum class ObjectWriteDisposition { kAccepted, kWouldBlock, kFailed };
 struct ObjectWriteResult {
     ObjectWriteDisposition disposition = ObjectWriteDisposition::kFailed;
     std::string message;
+};
+
+// The state of a connection's path as the QUIC stack measures it
+// (picoquic_get_default_path_quality). The counters start at 0 with each
+// connection.
+struct PathQuality {
+    std::uint64_t rtt_us = 0;          // smoothed round-trip time
+    std::uint64_t rtt_min_us = 0;      // smallest round-trip time since the path opened
+    std::uint64_t cwin_bytes = 0;      // congestion window
+    std::uint64_t bytes_in_flight = 0; // sent and not yet acknowledged
+    std::uint64_t pacing_rate_bytes_per_second = 0;
+    std::uint64_t sent_packets = 0;    // packets sent on the path
+    std::uint64_t lost_packets = 0;    // packets declared lost
+    std::uint64_t timer_losses = 0;    // losses found when a timer expired
+    std::uint64_t spurious_losses = 0; // packets declared lost and acknowledged later
 };
 
 class PublisherTransport {
@@ -156,6 +175,9 @@ public:
     virtual TransportStatus reset_stream(std::uint64_t stream_id,
                                          std::uint64_t error_code) = 0;
     virtual std::string connection_id() const = 0;
+    // The latest reading of the connection's path, or nothing when the
+    // transport does not measure it or has no connection yet.
+    virtual std::optional<PathQuality> path_quality() const { return std::nullopt; }
     // Reports a delivery timeout negotiated on a subscription (MoQT
     // DELIVERY_TIMEOUT / OBJECT_DELIVERY_TIMEOUT / SUBGROUP_DELIVERY_TIMEOUT).
     // Transports use the largest value reported as the bound on how long

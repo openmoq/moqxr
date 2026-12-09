@@ -92,6 +92,10 @@ struct LiveObject {
     // Object that removes the track. An Object for the track after this fails
     // the publish.
     bool ends_track = false;
+    // Presentation time of the first sample in the Object, when the source knows
+    // it. A media timeline entry (MSF-02 section 7.1.1) uses it in place of
+    // media_time_us, which is the object's start time.
+    std::optional<std::uint64_t> earliest_presentation_time_us{};
 };
 
 struct LiveObjectSource {

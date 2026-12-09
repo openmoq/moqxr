@@ -351,7 +351,8 @@ std::vector<std::uint8_t> DpopSigner::sign_cwt(const Resource& resource, std::sp
     SHA256(cat_token.data(), cat_token.size(), ath.data());
 
     // Payload: iat, cti, actx {0 type, 1 action, 2 namespace fields, 3 track name}, ath.
-    const bool has_namespace = !setup && !resource.track_namespace.empty();
+    // Every action but SETUP targets a namespace, so its field is sent even when it has no parts.
+    const bool has_namespace = !setup;
     const bool has_name = !setup && resource.track_name.has_value();
     std::vector<std::uint8_t> payload;
     cbor_head(payload, 5, 4);

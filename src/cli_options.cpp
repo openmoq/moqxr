@@ -303,6 +303,14 @@ std::uint32_t parse_quic_idle_timeout(std::string_view value) {
     return static_cast<std::uint32_t>(timeout);
 }
 
+std::string parse_congestion_control(std::string_view value) {
+    constexpr std::string_view kNames[] = {"newreno", "cubic", "dcubic", "fast", "bbr", "bbr1", "prague", "c4"};
+    if (std::find(std::begin(kNames), std::end(kNames), value) == std::end(kNames)) {
+        throw std::runtime_error("--cc-algo must be newreno, cubic, dcubic, fast, bbr, bbr1, prague or c4");
+    }
+    return std::string(value);
+}
+
 }  // namespace
 
 CliOptions parse_cli_options(int argc, char** argv) {
@@ -527,6 +535,8 @@ CliOptions parse_cli_options(int argc, char** argv) {
             options.webtransport_allow_missing_reset_stream_at = true;
         } else if (argument == "--quic-idle-timeout") {
             options.quic_idle_timeout_ms = parse_quic_idle_timeout(require_value("--quic-idle-timeout"));
+        } else if (argument == "--cc-algo") {
+            options.congestion_control = parse_congestion_control(require_value("--cc-algo"));
         } else if (argument == "--draft") {
             options.draft_version = parse_draft(require_value("--draft"));
         } else if (argument == "--namespace") {
@@ -543,6 +553,9 @@ CliOptions parse_cli_options(int argc, char** argv) {
             options.include_sap = true;
         } else if (argument == "--msf-timeline") {
             options.include_msf_timeline = true;
+        } else if (argument == "--msf-timeline-per-track") {
+            options.include_msf_timeline = true;
+            options.msf_timeline_per_track = true;
         } else if (argument == "--packaging") {
             const auto value = require_value("--packaging");
             if (value == "cmaf") {
@@ -806,11 +819,13 @@ CliOptions parse_cli_options(int argc, char** argv) {
         options.endpoint->webtransport_allow_missing_reset_stream_at =
             options.webtransport_allow_missing_reset_stream_at;
         options.endpoint->idle_timeout_ms = options.quic_idle_timeout_ms;
+        options.endpoint->congestion_control = options.congestion_control;
         for (auto& endpoint : options.endpoints) {
             endpoint.transport = options.transport;
             endpoint.webtransport_allow_missing_reset_stream_at =
                 options.webtransport_allow_missing_reset_stream_at;
             endpoint.idle_timeout_ms = options.quic_idle_timeout_ms;
+            endpoint.congestion_control = options.congestion_control;
         }
     }
     if (options.transport == transport::TransportKind::kWebTransport) {
@@ -861,11 +876,12 @@ std::string build_usage(const char* argv0) {
            " --input <mp4|-> [--live-source auto|stdin|srt|dash] [--srt-config <path>]"
            " [--dash-listen host:port] [--dash-path <prefix>] [--dash-queue-depth <count>]"
            " [--transport raw|webtransport] [--libmoq-backend auto|picoquic|mvfst|msquic] [--draft 16|18|21|22|23] [--namespace <value>] [--forward 0|1] [--timeout <seconds>]"
-           " [--publish-catalog] [--sap] [--msf-timeline] [--coalesce-cmaf-chunks] [--stream-per-object] [--paced] [--loop] [--preannounce-tracks] [--moq-impl-id] [--dump-plan] [--print-msf-urls] [--emit-dir <dir>]"
+           " [--publish-catalog] [--sap] [--msf-timeline] [--msf-timeline-per-track] [--coalesce-cmaf-chunks] [--stream-per-object] [--paced] [--loop] [--preannounce-tracks] [--moq-impl-id] [--dump-plan] [--print-msf-urls] [--emit-dir <dir>]"
            " [--packaging cmaf|locmaf|loc] [--msf-version 01|02] [--vod] [--catalog-republish-interval <seconds>] [--initial-group-id <N|time>] [--video-alt-group <N>] [--audio-group-frames <N>] [--drm-config <path>]"
            " [--publisher-priority audio=N,video=N,catalog=N,other=N]"
            " [--endpoint host:port|moqt://host:port/path|https://host:port/path]... [--url moqt://host/path#msf:ns--track] [--alpn value] [--sni value]"
            " [--webtransport-allow-missing-reset-stream-at] [--quic-idle-timeout <ms>]"
+           " [--cc-algo newreno|cubic|dcubic|fast|bbr|bbr1|prague|c4]"
            " [--retry <count>]"
            " [--auth-profile c4m-01|c4m-02|moqx-compat|red5-cose-compat] [--auth-token-file <path>]"
            " [--auth-setup-token-file <path>] [--auth-action-token-file <path>] [--auth-token-type <uint>]"

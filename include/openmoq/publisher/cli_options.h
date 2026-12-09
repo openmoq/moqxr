@@ -69,10 +69,14 @@ struct CliOptions {
     // --quic-idle-timeout, in ms; copied into every endpoint
     // (EndpointConfig::idle_timeout_ms). 0 keeps the picoquic default.
     std::uint32_t quic_idle_timeout_ms = 0;
+    // --cc-algo; copied into every endpoint (EndpointConfig::congestion_control).
+    // Empty keeps the picoquic default.
+    std::string congestion_control;
     bool forward = false;
     bool publish_catalog = false;
     bool include_sap = false;
     bool include_msf_timeline = false;
+    bool msf_timeline_per_track = false;
     bool split_cmaf_chunks = true;
     bool stream_per_object = false;
     bool paced = false;

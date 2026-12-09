@@ -1,18 +1,21 @@
 #include "openmoq/publisher/cmaf_segmenter.h"
 #include "openmoq/publisher/cmsf_packager.h"
 #include "openmoq/publisher/encoded_sample.h"
+#include "openmoq/publisher/live_timeline.h"
 #include "openmoq/publisher/mp4_box.h"
 #include "openmoq/publisher/publisher_api.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 #include <limits>
 #include <map>
 #include <optional>
 #include <array>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -1767,6 +1770,21 @@ int main() {
                  "expected MSF media timeline object after catalog");
     ok &= expect_contains(object_text(multitrack_msf_timeline_plan.objects[1]), "[]",
                          "expected empty MSF media timeline for init-only plan");
+    {
+        const auto per_track_plan = build_publish_plan(multitrack_segmented, DraftVersion::kDraft14, false, true, false, {},
+                                                       MsfVersion::k02, /*msf_timeline_per_track=*/true);
+        const std::string per_track_catalog(per_track_plan.objects.front().owned_payload.begin(),
+                                            per_track_plan.objects.front().owned_payload.end());
+        ok &= expect(per_track_plan.objects.size() == 3,
+                     "expected catalog plus one MSF media timeline object per media track");
+        ok &= expect(per_track_plan.objects[1].track_name == "timeline_vide_1" &&
+                         per_track_plan.objects[2].track_name == "timeline_soun_2",
+                     "expected per-track MSF media timeline objects named for their media track");
+        ok &= expect_contains(per_track_catalog, "\"name\":\"timeline_vide_1\"", "expected video media timeline track in catalog");
+        ok &= expect_contains(per_track_catalog, "\"name\":\"timeline_soun_2\"", "expected audio media timeline track in catalog");
+        ok &= expect_not_contains(per_track_catalog, "\"name\":\"timeline\"",
+                                  "expected no shared MSF media timeline track in per-track mode");
+    }
     ok &= expect(multitrack_sap_plan.objects[1].track_name == "vide_1_sap", "expected video SAP object after catalog");
     ok &= expect(multitrack_sap_plan.objects[2].track_name == "soun_2_sap", "expected audio SAP object after catalog");
     ok &= expect_contains(object_text(multitrack_sap_plan.objects[1]), "[]", "expected empty SAP timeline for init-only video plan");
@@ -1792,6 +1810,26 @@ int main() {
                  "expected video initData to contain ftyp and moov boxes");
     ok &= expect(audio_init_boxes[0].type == "ftyp" && audio_init_boxes[1].type == "moov",
                  "expected audio initData to contain ftyp and moov boxes");
+
+    {
+        // A live catalog lists the media timeline tracks it is given, each depending on its media.
+        const auto names = std::vector<std::string>{multitrack_segmented.tracks[0].track_name,
+                                                    multitrack_segmented.tracks[1].track_name};
+        const auto shared = build_live_catalog(
+            multitrack_segmented.tracks, multitrack_init_bytes, true, {}, std::nullopt, MsfVersion::k02,
+            live_timeline_catalog_tracks(names, false, 3));
+        const std::string shared_text(shared.catalog_payload.begin(), shared.catalog_payload.end());
+        ok &= expect_contains(shared_text, "\"name\":\"timeline\"", "expected a shared timeline track in the live catalog");
+        ok &= expect_contains(shared_text, "\"packaging\":\"mediatimeline\"", "expected mediatimeline packaging");
+        const auto per_track = build_live_catalog(
+            multitrack_segmented.tracks, multitrack_init_bytes, true, {}, std::nullopt, MsfVersion::k02,
+            live_timeline_catalog_tracks(names, true, 3));
+        const std::string per_track_text(per_track.catalog_payload.begin(), per_track.catalog_payload.end());
+        ok &= expect_contains(per_track_text, "\"name\":\"timeline_" + names[0] + "\"",
+                              "expected a timeline track per media track");
+        ok &= expect_contains(per_track_text, "\"name\":\"timeline_" + names[1] + "\"",
+                              "expected a timeline track for the second media track");
+    }
 
     const auto live_catalog = build_live_catalog(multitrack_segmented.tracks, multitrack_init_bytes, true);
     const std::string live_catalog_text(live_catalog.catalog_payload.begin(), live_catalog.catalog_payload.end());
@@ -2815,6 +2853,171 @@ int main() {
         const auto single = split_live_fragment_by_traf(parts.empty() ? moof : parts[0].moof,
                                                         parts.empty() ? mdat : parts[0].mdat, tracks);
         ok &= expect(single.size() == 1, "expected a single-traf moof to pass through unchanged");
+    }
+
+    {
+        // Growing media timelines: per-track timeline groups paced with the media.
+        SegmentedMp4 growing_input = multitrack_segmented;
+        const auto add_fragment = [&](const std::string& track, std::size_t group, std::uint64_t time_us) {
+            MediaFragment fragment;
+            fragment.group_id = group;
+            fragment.object_id = 0;
+            fragment.track_name = track;
+            fragment.start_time_us = time_us;
+            fragment.earliest_presentation_time_us = time_us;
+            fragment.payload.owned_bytes = {1, 2, 3};
+            growing_input.fragments.push_back(std::move(fragment));
+        };
+        for (std::size_t i = 0; i <= 30; ++i) {
+            add_fragment("soun_2", i, i * 100000);
+            if (i % 10 == 0) {
+                add_fragment("vide_1", i / 10, i * 100000);
+            }
+        }
+
+        const auto growing = build_publish_plan(growing_input, DraftVersion::kDraft14, false, true, false, {},
+                                                MsfVersion::k02, /*msf_timeline_per_track=*/true,
+                                                /*msf_timeline_growing=*/true);
+        const auto whole_clip = build_publish_plan(growing_input, DraftVersion::kDraft14, false, true, false, {},
+                                                   MsfVersion::k02, /*msf_timeline_per_track=*/true,
+                                                   /*msf_timeline_growing=*/false);
+
+        // Every Location a timeline object lists must be a media object of the
+        // right track that the object may not outrun (index <= the largest after_object_indices entry).
+        const auto locations_valid = [&](const PublishPlan& plan, const CmsfObject& timeline,
+                                         const std::string& media_track) {
+            const std::string text(timeline.owned_payload.begin(), timeline.owned_payload.end());
+            std::size_t pos = 0;
+            std::size_t count = 0;
+            bool valid = true;
+            while ((pos = text.find("[[", pos)) != std::string::npos || (pos = text.find(",[", pos)) != std::string::npos) {
+                unsigned long long time_ms = 0, group = 0, object = 0, wallclock = 0;
+                if (std::sscanf(text.c_str() + pos + 1, "[%llu,[%llu,%llu],%llu]", &time_ms, &group, &object, &wallclock) != 4) {
+                    pos += 1;
+                    continue;
+                }
+                ++count;
+                bool found = false;
+                const std::size_t limit = timeline.after_object_indices.empty()
+                                              ? 0
+                                              : *std::max_element(timeline.after_object_indices.begin(),
+                                                                  timeline.after_object_indices.end());
+                for (std::size_t index = 0; index < plan.objects.size() && index <= limit; ++index) {
+                    const auto& media = plan.objects[index];
+                    if (media.kind == CmsfObjectKind::kMedia && media.track_name == media_track &&
+                        media.group_id == group && media.object_id == object) {
+                        found = true;
+                    }
+                }
+                valid = valid && found && wallclock == 0;
+                pos += 1;
+            }
+            return valid && count > 0;
+        };
+
+        std::map<std::string, std::vector<const CmsfObject*>> by_track;
+        for (const auto& object : growing.objects) {
+            if (object.track_name == "timeline_vide_1" || object.track_name == "timeline_soun_2") {
+                by_track[object.track_name].push_back(&object);
+            }
+        }
+        ok &= expect(by_track.size() == 2, "expected one growing timeline track per media track");
+        for (const auto& [track, objects] : by_track) {
+            const std::string media_track = track == "timeline_vide_1" ? "vide_1" : "soun_2";
+            ok &= expect(objects.size() > 1, "expected " + track + " to grow over several objects");
+            ok &= expect(objects.front()->group_id == 0 && objects.front()->object_id == 0,
+                         "expected " + track + " to start at group 0 object 0");
+            for (const CmsfObject* object : objects) {
+                ok &= expect(object->kind == CmsfObjectKind::kMetadata && object->pace_with_media,
+                             "expected growing timeline objects to be paced metadata");
+                ok &= expect(locations_valid(growing, *object, media_track),
+                             "expected " + track + " to list only already-published Locations of its own track");
+            }
+        }
+
+        std::size_t whole_clip_timeline_objects = 0;
+        for (const auto& object : whole_clip.objects) {
+            if (object.track_name == "timeline_vide_1" || object.track_name == "timeline_soun_2") {
+                ++whole_clip_timeline_objects;
+                ok &= expect(object.group_id == 0 && object.object_id == 0 && !object.pace_with_media,
+                             "expected growing=false to keep one unpaced whole-clip object per timeline track");
+            }
+        }
+        ok &= expect(whole_clip_timeline_objects == 2, "expected exactly two whole-clip timeline objects");
+
+        // Progressive input lists all of one track before the other, and a media
+        // object can start later than its floor-ms presentation time. The shared
+        // timeline must still be fed in media-time order, wait for every track it
+        // lists, and not be due before the media it lists.
+        {
+            SegmentedMp4 progressive = multitrack_segmented;
+            const auto add = [&](const std::string& track, std::size_t group, std::uint64_t time_us,
+                                 std::uint64_t start_offset_us) {
+                MediaFragment fragment;
+                fragment.group_id = group;
+                fragment.object_id = 0;
+                fragment.track_name = track;
+                fragment.start_time_us = time_us + start_offset_us;
+                fragment.earliest_presentation_time_us = time_us;
+                fragment.payload.owned_bytes = {1, 2, 3};
+                progressive.fragments.push_back(std::move(fragment));
+            };
+            for (std::size_t i = 0; i <= 3; ++i) {
+                add("vide_1", i, i * 1000000, 0);
+            }
+            for (std::size_t i = 0; i <= 30; ++i) {
+                add("soun_2", i, i * 100000, 400);
+            }
+            const auto shared = build_publish_plan(progressive, DraftVersion::kDraft14, false, true, false, {},
+                                                   MsfVersion::k02, /*msf_timeline_per_track=*/false,
+                                                   /*msf_timeline_growing=*/true);
+            const CmsfObject* first_timeline = nullptr;
+            for (const auto& object : shared.objects) {
+                if (object.track_name == "timeline" && first_timeline == nullptr) {
+                    first_timeline = &object;
+                }
+            }
+            ok &= expect(first_timeline != nullptr, "expected a shared growing timeline for progressive input");
+            if (first_timeline != nullptr) {
+                const std::string body(first_timeline->owned_payload.begin(), first_timeline->owned_payload.end());
+                std::size_t records = 0;
+                for (std::size_t pos = body.find("],0]"); pos != std::string::npos; pos = body.find("],0]", pos + 1)) {
+                    ++records;
+                }
+                ok &= expect(records >= 7,
+                             "expected the first shared timeline object to hold audio and video records "
+                             "(fed in media-time order), got " + std::to_string(records));
+            }
+            for (const auto& object : shared.objects) {
+                if (object.track_name != "timeline") {
+                    continue;
+                }
+                std::set<std::string> listed_tracks;
+                for (const std::size_t index : object.after_object_indices) {
+                    ok &= expect(object.media_time_us >= shared.objects[index].media_time_us,
+                                 "expected a timeline object not to be due before the media it lists");
+                    listed_tracks.insert(shared.objects[index].track_name);
+                }
+                ok &= expect(listed_tracks.size() == 2 || object.object_id == 0 || object.group_id == 0,
+                             "expected a shared timeline object to gate on both tracks it lists");
+            }
+        }
+
+        SegmentedMp4 single_input = growing_input;
+        single_input.tracks.pop_back();
+        std::erase_if(single_input.fragments, [](const MediaFragment& f) { return f.track_name == "soun_2"; });
+        const auto single = build_publish_plan(single_input, DraftVersion::kDraft14, false, true, false, {},
+                                               MsfVersion::k02, /*msf_timeline_per_track=*/true,
+                                               /*msf_timeline_growing=*/true);
+        std::size_t single_timeline_objects = 0;
+        for (const auto& object : single.objects) {
+            if (object.track_name == "timeline") {
+                ++single_timeline_objects;
+            }
+            ok &= expect(object.track_name != "timeline_vide_1", "expected one media track to keep the shared timeline name");
+        }
+        ok &= expect(single_timeline_objects >= 1 && single.objects.back().pace_with_media,
+                     "expected a single-track growing timeline named timeline");
     }
 
     return ok ? 0 : 1;

@@ -750,6 +750,12 @@ int main() {
         ok &= expect(delivery_server.media_stream_bytes == delivery_bytes,
                      "expected partial provide callbacks to deliver every media byte in order");
     }
+    // The packet loop reads the path after each send; a connection that
+    // delivered data has a round-trip time and a congestion window.
+    const auto quality = delivery_client.path_quality();
+    ok &= expect(quality.has_value() && quality->rtt_us > 0 && quality->rtt_min_us > 0 && quality->cwin_bytes > 0 &&
+                     quality->sent_packets > 0,
+                 "expected the raw-QUIC client to report its path quality after delivering data");
     const auto media_priorities =
         delivery_client.applied_media_stream_priorities_for_testing(
             delivery_stream_id);
@@ -1029,6 +1035,8 @@ int main() {
     ok &= expect(status.ok, "expected pull-delivery client close to drain an empty FIN");
     ok &= expect(std::chrono::steady_clock::now() - close_started < std::chrono::seconds(2),
                  "expected callback-pruned media not to strand close until its timeout");
+    ok &= expect(!delivery_client.path_quality().has_value(),
+                 "expected close to clear the path quality of the closed connection");
     {
         std::lock_guard<std::mutex> lock(delivery_server.mutex);
         ok &= expect(delivery_server.media_stream_fins.contains(empty_fin_stream_id),

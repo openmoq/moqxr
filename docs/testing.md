@@ -262,6 +262,14 @@ Include MSF media timeline output explicitly:
 ./build/openmoq-publisher --input sample.mp4 --msf-timeline --dump-plan
 ```
 
+Publish one media timeline track per media track (`timeline_<track>`, each depending on that track only) instead of one shared `timeline` track:
+
+```bash
+./build/openmoq-publisher --input sample.mp4 --msf-timeline-per-track --dump-plan
+```
+
+Add `--paced` to see growing timelines in the plan: each timeline track becomes several timeline groups and objects, each listed with the media time it is paced to. Without `--paced` (or with `--vod` or `--loop`) the plan holds one whole-clip timeline object per track.
+
 Use stdin when the source is already being produced by another command:
 
 ```bash

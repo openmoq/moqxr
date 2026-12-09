@@ -373,6 +373,25 @@ int main() {
                      std::string("quic idle timeout bound ") + bad);
     }
 
+    for (const char* name : {"newreno", "cubic", "dcubic", "fast", "bbr", "bbr1", "prague", "c4"}) {
+        const CliOptions options =
+            parse({"openmoq-publisher", "--input", "sample.mp4", "--cc-algo", name,
+                   "--endpoint", "primary.example.com:4433", "--endpoint", "backup.example.com:4433"});
+        ok &= expect(options.endpoint->congestion_control == name && options.endpoints.size() == 2 &&
+                         options.endpoints[0].congestion_control == name &&
+                         options.endpoints[1].congestion_control == name,
+                     std::string("expected --cc-algo to reach every endpoint: ") + name);
+    }
+    ok &= expect(parse({"openmoq-publisher", "--input", "sample.mp4", "--endpoint", "primary.example.com:4433"})
+                     .endpoint->congestion_control.empty(),
+                 "expected the picoquic default without --cc-algo");
+    for (const char* bad : {"", "BBR", "bbr2", "reno"}) {
+        ok &= expect(parse_throws({"openmoq-publisher", "--input", "sample.mp4", "--cc-algo", bad,
+                                   "--endpoint", "relay.example.com:4433"},
+                                  "--cc-algo", "expected an unknown --cc-algo to be rejected"),
+                     std::string("congestion controller ") + bad);
+    }
+
     ok &= expect(parse_throws({"openmoq-publisher", "--input", "sample.mp4",
                                "--webtransport-allow-missing-reset-stream-at",
                                "--endpoint", "relay.example.com:4433"},
@@ -513,6 +532,11 @@ int main() {
         const CliOptions options =
             parse({"openmoq-publisher", "--input", "sample.mp4", "--msf-timeline"});
         ok &= expect(options.include_msf_timeline, "expected --msf-timeline to enable MSF timeline track creation");
+        ok &= expect(!options.msf_timeline_per_track, "expected --msf-timeline alone to keep the shared timeline track");
+        const auto per_track =
+            parse({"openmoq-publisher", "--input", "sample.mp4", "--msf-timeline-per-track"});
+        ok &= expect(per_track.include_msf_timeline && per_track.msf_timeline_per_track,
+                     "expected --msf-timeline-per-track to enable per-track MSF timeline tracks");
     }
 
     {
