@@ -304,6 +304,8 @@ With `--msf-timeline`, `catalog.json` also includes a `timeline` metadata track 
 
 The corresponding `timeline_g0_o0.json` payload is an explicit MSF media timeline array of `[mediaTimeMs, [groupId, objectId], wallclockMs]` records. VOD output uses `0` for wallclock time.
 
+The shared `timeline` track mixes the Locations of every media track, so a player that applies one entry's Location to each depended track cannot seek with it when the tracks number groups differently (audio and video usually do). With `--msf-timeline-per-track`, a file with more than one media track instead gets one timeline track per media track, `timeline_<track>` (for example `timeline_vide_1` and `timeline_soun_2`). Each depends only on its own track and lists only that track's Locations, with the media time taken from the first sample of the referenced Object. This matches the per-track `*_sap` tracks. A file with a single media track keeps the one `timeline` track either way. The timeline objects are still published once, as a whole-clip object, after the media.
+
 With `--sap`, `catalog.json` also includes:
 
 - one `*_sap` track per media track

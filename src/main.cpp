@@ -286,6 +286,7 @@ int main(int argc, char** argv) {
             .moq_impl_id = options.moq_impl_id,
             .include_sap = options.include_sap,
             .include_msf_timeline = options.include_msf_timeline,
+            .msf_timeline_per_track = options.msf_timeline_per_track,
             .split_cmaf_chunks = options.split_cmaf_chunks,
             .live_stream_per_object = options.stream_per_object,
             .paced = options.paced,

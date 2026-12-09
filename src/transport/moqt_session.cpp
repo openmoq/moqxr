@@ -6336,6 +6336,10 @@ TransportStatus serve_subscriptions(PublisherTransport& transport,
                 bool made_progress = false;
                 bool attempted_eligible_candidate = false;
                 std::vector<EligibleCandidate> blocked_candidates;
+                // Paced media objects whose media time has not arrived yet. They
+                // are set aside, not slept on, so a higher-priority track cannot
+                // hold back a lower-priority object that is already due.
+                std::vector<EligibleCandidate> not_due_candidates;
                 while (!eligible_candidates.empty()) {
                     const EligibleCandidate selected = eligible_candidates.top();
                     eligible_candidates.pop();
@@ -6423,6 +6427,13 @@ TransportStatus serve_subscriptions(PublisherTransport& transport,
                         !first_media_time_set) {
                         first_media_time_us = object.media_time_us;
                         first_media_time_set = true;
+                    }
+                    if (paced && object.kind == openmoq::publisher::CmsfObjectKind::kMedia &&
+                        object.media_time_us >= first_media_time_us &&
+                        std::chrono::steady_clock::now() <
+                            pacing_start + std::chrono::microseconds(object.media_time_us - first_media_time_us)) {
+                        not_due_candidates.push_back(selected);
+                        continue;
                     }
                     auto send_sequence_it =
                         active.send_sequence_by_object_index.find(selected.plan_index);
@@ -6593,6 +6604,9 @@ TransportStatus serve_subscriptions(PublisherTransport& transport,
                     for (const auto& blocked : blocked_candidates) {
                         eligible_candidates.push(blocked);
                     }
+                    for (const auto& deferred : not_due_candidates) {
+                        eligible_candidates.push(deferred);
+                    }
                     priority_stall_started_at.reset();
                     made_progress = true;
                     break;
@@ -6601,6 +6615,9 @@ TransportStatus serve_subscriptions(PublisherTransport& transport,
                 if (!made_progress) {
                     for (const auto& blocked : blocked_candidates) {
                         eligible_candidates.push(blocked);
+                    }
+                    for (const auto& deferred : not_due_candidates) {
+                        eligible_candidates.push(deferred);
                     }
                     if (attempted_eligible_candidate &&
                         !blocked_candidates.empty()) {

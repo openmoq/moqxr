@@ -532,6 +532,9 @@ CliOptions parse_cli_options(int argc, char** argv) {
             options.include_sap = true;
         } else if (argument == "--msf-timeline") {
             options.include_msf_timeline = true;
+        } else if (argument == "--msf-timeline-per-track") {
+            options.include_msf_timeline = true;
+            options.msf_timeline_per_track = true;
         } else if (argument == "--packaging") {
             const auto value = require_value("--packaging");
             if (value == "cmaf") {
@@ -843,7 +846,7 @@ std::string build_usage(const char* argv0) {
            " --input <mp4|-> [--live-source auto|stdin|srt|dash] [--srt-config <path>]"
            " [--dash-listen host:port] [--dash-path <prefix>] [--dash-queue-depth <count>]"
            " [--transport raw|webtransport] [--libmoq-backend auto|picoquic|mvfst|msquic] [--draft 16|18|21|22|23] [--namespace <value>] [--forward 0|1] [--timeout <seconds>]"
-           " [--publish-catalog] [--sap] [--msf-timeline] [--coalesce-cmaf-chunks] [--stream-per-object] [--paced] [--loop] [--preannounce-tracks] [--moq-impl-id] [--dump-plan] [--print-msf-urls] [--emit-dir <dir>]"
+           " [--publish-catalog] [--sap] [--msf-timeline] [--msf-timeline-per-track] [--coalesce-cmaf-chunks] [--stream-per-object] [--paced] [--loop] [--preannounce-tracks] [--moq-impl-id] [--dump-plan] [--print-msf-urls] [--emit-dir <dir>]"
            " [--packaging cmaf|locmaf|loc] [--msf-version 01|02] [--vod] [--catalog-republish-interval <seconds>] [--initial-group-id <N|time>] [--video-alt-group <N>] [--drm-config <path>]"
            " [--publisher-priority audio=N,video=N,catalog=N,other=N]"
            " [--endpoint host:port|moqt://host:port/path|https://host:port/path]... [--url moqt://host/path#msf:ns--track] [--alpn value] [--sni value]"

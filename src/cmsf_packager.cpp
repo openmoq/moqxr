@@ -114,6 +114,10 @@ std::string msf_timeline_track_name() {
     return "timeline";
 }
 
+std::string msf_timeline_track_name(std::string_view media_track_name) {
+    return "timeline_" + std::string(media_track_name);
+}
+
 std::uint32_t next_synthetic_track_id(const std::vector<TrackDescription>& tracks) {
     std::uint32_t next_id = 1;
     for (const auto& track : tracks) {
@@ -166,7 +170,11 @@ std::vector<std::uint8_t> build_sap_timeline_payload(const SegmentedMp4& segment
 // MSF-02 section 7.1.1: the first item is the media presentation timestamp, the floor in integral
 // milliseconds, of the first sample of the Object. MSF-01 text says the same, but its output rounds
 // the decode time; that behaviour is kept for version 1 so its bytes do not change.
-std::vector<std::uint8_t> build_msf_timeline_payload(const SegmentedMp4& segmented_mp4, MsfVersion msf_version) {
+// track_name empty: entries of every media track. Otherwise only that track's
+// Locations, so a player can apply an entry to the track it depends on.
+std::vector<std::uint8_t> build_msf_timeline_payload(const SegmentedMp4& segmented_mp4,
+                                                     MsfVersion msf_version,
+                                                     std::string_view track_name = {}) {
     struct TimelineKey {
         std::uint64_t media_time_ms = 0;
         std::size_t group_id = 0;
@@ -180,6 +188,9 @@ std::vector<std::uint8_t> build_msf_timeline_payload(const SegmentedMp4& segment
 
     std::set<TimelineKey> emitted;
     for (const auto& fragment : segmented_mp4.fragments) {
+        if (!track_name.empty() && fragment.track_name != track_name) {
+            continue;
+        }
         emitted.insert(TimelineKey{
             .media_time_ms = msf_version == MsfVersion::k02 ? floor_us_to_ms(fragment.earliest_presentation_time_us)
                                                            : round_us_to_ms(fragment.start_time_us),
@@ -446,10 +457,27 @@ PublishPlan build_publish_plan(const SegmentedMp4& segmented_mp4,
                                bool include_msf_timeline,
                                bool vod,
                                const std::vector<DrmSystemConfig>& drm_systems,
-                               MsfVersion msf_version) {
+                               MsfVersion msf_version,
+                               bool msf_timeline_per_track) {
+    const bool per_track_timeline = include_msf_timeline && msf_timeline_per_track && segmented_mp4.tracks.size() > 1;
     std::vector<TrackDescription> tracks = segmented_mp4.tracks;
     std::uint32_t synthetic_track_id = next_synthetic_track_id(tracks);
-    if (include_msf_timeline) {
+    if (per_track_timeline) {
+        for (const auto& media_track : segmented_mp4.tracks) {
+            tracks.push_back(TrackDescription{
+                .track_id = synthetic_track_id++,
+                .handler_type = "meta",
+                .codec = {},
+                .sample_entry_type = "mediatimeline",
+                .track_name = msf_timeline_track_name(media_track.track_name),
+                .packaging = "mediatimeline",
+                .event_type = {},
+                .mime_type = "application/json",
+                .depends = {media_track.track_name},
+                .protection = std::nullopt,
+            });
+        }
+    } else if (include_msf_timeline) {
         std::vector<std::string> media_track_names;
         media_track_names.reserve(segmented_mp4.tracks.size());
         for (const auto& media_track : segmented_mp4.tracks) {
@@ -635,7 +663,18 @@ PublishPlan build_publish_plan(const SegmentedMp4& segmented_mp4,
         });
     }
 
-    if (include_msf_timeline) {
+    if (per_track_timeline) {
+        for (const auto& media_track : segmented_mp4.tracks) {
+            plan.objects.push_back({
+                .kind = CmsfObjectKind::kMetadata,
+                .track_name = msf_timeline_track_name(media_track.track_name),
+                .group_id = 0,
+                .object_id = 0,
+                .payload = {},
+                .owned_payload = build_msf_timeline_payload(segmented_mp4, msf_version, media_track.track_name),
+            });
+        }
+    } else if (include_msf_timeline) {
         plan.objects.push_back({
             .kind = CmsfObjectKind::kMetadata,
             .track_name = msf_timeline_track_name(),
