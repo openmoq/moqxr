@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <map>
+#include <numeric>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -643,26 +644,10 @@ PublishPlan build_publish_plan(const SegmentedMp4& segmented_mp4,
     });
 
     const bool growing_timeline = include_msf_timeline && msf_timeline_growing;
-    std::map<std::string, TimelineBuilder> timeline_builders;
-    const auto push_timeline_objects = [&](const std::string& timeline_track, std::vector<TimelineObject> objects) {
-        for (auto& timeline_object : objects) {
-            plan.objects.push_back({
-                .kind = CmsfObjectKind::kMetadata,
-                .track_name = timeline_track,
-                .group_id = timeline_object.group_id,
-                .object_id = timeline_object.object_id,
-                .media_time_us = timeline_object.media_time_us,
-                .pace_with_media = true,
-                .after_object_index = timeline_object.newest_ref,
-                .payload = {},
-                .owned_payload = std::vector<std::uint8_t>(timeline_object.payload.begin(),
-                                                           timeline_object.payload.end()),
-            });
-        }
-    };
-
+    std::vector<std::size_t> fragment_plan_indices;
+    fragment_plan_indices.reserve(segmented_mp4.fragments.size());
     for (const auto& fragment : segmented_mp4.fragments) {
-        const std::size_t fragment_plan_index = plan.objects.size();
+        fragment_plan_indices.push_back(plan.objects.size());
         plan.objects.push_back({
             .kind = CmsfObjectKind::kMedia,
             .track_name = fragment.track_name,
@@ -676,18 +661,61 @@ PublishPlan build_publish_plan(const SegmentedMp4& segmented_mp4,
             .owned_payload = fragment.payload.owned_bytes,
             .properties = fragment.properties,
         });
-        if (growing_timeline) {
+    }
+
+    if (growing_timeline) {
+        // Feed the builders in media-time order: progressive input lists one track
+        // after the other, and a builder's clock is the newest record it has seen.
+        const auto record_time_ms = [&](const MediaFragment& fragment) {
+            return msf_version == MsfVersion::k02 ? floor_us_to_ms(fragment.earliest_presentation_time_us)
+                                                  : round_us_to_ms(fragment.start_time_us);
+        };
+        std::vector<std::size_t> feed_order(segmented_mp4.fragments.size());
+        std::iota(feed_order.begin(), feed_order.end(), std::size_t{0});
+        std::stable_sort(feed_order.begin(), feed_order.end(), [&](std::size_t first, std::size_t second) {
+            return record_time_ms(segmented_mp4.fragments[first]) < record_time_ms(segmented_mp4.fragments[second]);
+        });
+
+        std::map<std::string, TimelineBuilder> timeline_builders;
+        const auto push_timeline_objects = [&](const std::string& timeline_track,
+                                               std::vector<TimelineObject> objects) {
+            for (auto& timeline_object : objects) {
+                // Never due before the media it lists, whatever the floor-ms rounding of its records.
+                std::uint64_t due_us = timeline_object.media_time_us;
+                for (const std::size_t ref : timeline_object.refs) {
+                    due_us = std::max(due_us, plan.objects[ref].media_time_us);
+                }
+                plan.objects.push_back({
+                    .kind = CmsfObjectKind::kMetadata,
+                    .track_name = timeline_track,
+                    .group_id = timeline_object.group_id,
+                    .object_id = timeline_object.object_id,
+                    .media_time_us = due_us,
+                    .pace_with_media = true,
+                    .after_object_indices = std::move(timeline_object.refs),
+                    .payload = {},
+                    .owned_payload = std::vector<std::uint8_t>(timeline_object.payload.begin(),
+                                                               timeline_object.payload.end()),
+                });
+            }
+        };
+        for (const std::size_t index : feed_order) {
+            const auto& fragment = segmented_mp4.fragments[index];
             const std::string timeline_track =
                 per_track_timeline ? msf_timeline_track_name(fragment.track_name) : msf_timeline_track_name();
+            std::size_t source = 0;
+            if (!per_track_timeline) {
+                const auto track_it = std::find_if(segmented_mp4.tracks.begin(), segmented_mp4.tracks.end(),
+                                                   [&](const TrackDescription& track) {
+                                                       return track.track_name == fragment.track_name;
+                                                   });
+                source = static_cast<std::size_t>(track_it - segmented_mp4.tracks.begin());
+            }
             auto builder_it = timeline_builders.try_emplace(timeline_track, TimelineOptions{}).first;
-            builder_it->second.add_record(msf_version == MsfVersion::k02
-                                              ? floor_us_to_ms(fragment.earliest_presentation_time_us)
-                                              : round_us_to_ms(fragment.start_time_us),
-                                          fragment.group_id, fragment.object_id, 0, fragment_plan_index);
+            builder_it->second.add_record(record_time_ms(fragment), fragment.group_id, fragment.object_id, 0,
+                                          fragment_plan_indices[index], source);
             push_timeline_objects(timeline_track, builder_it->second.take_ready());
         }
-    }
-    if (growing_timeline) {
         for (auto& [timeline_track, builder] : timeline_builders) {
             push_timeline_objects(timeline_track, builder.finish());
         }

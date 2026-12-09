@@ -140,6 +140,16 @@ int main() {
                      "expected the first timeline group to use first_group_id");
     }
 
+    {
+        TimelineBuilder builder{TimelineOptions{}};
+        builder.add_record(0, 0, 0, 0, /*ref=*/5, /*source=*/0);
+        builder.add_record(0, 0, 0, 0, /*ref=*/9, /*source=*/1);
+        builder.add_record(100, 1, 0, 0, /*ref=*/6, /*source=*/0);
+        const auto objects = builder.finish();
+        ok &= expect(objects.size() == 1 && objects[0].refs == std::vector<std::size_t>({6, 9}),
+                     "expected the largest ref of each source among the covered records");
+    }
+
     ok &= expect(openmoq::publisher::msf_timeline_track_name() == "timeline",
                  "expected the shared timeline track name");
     ok &= expect(openmoq::publisher::msf_timeline_track_name("vide_1") == "timeline_vide_1",

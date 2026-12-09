@@ -14,6 +14,7 @@
 #include <map>
 #include <optional>
 #include <array>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -2861,7 +2862,7 @@ int main() {
                                                    /*msf_timeline_growing=*/false);
 
         // Every Location a timeline object lists must be a media object of the
-        // right track that the object may not outrun (index <= after_object_index).
+        // right track that the object may not outrun (index <= the largest after_object_indices entry).
         const auto locations_valid = [&](const PublishPlan& plan, const CmsfObject& timeline,
                                          const std::string& media_track) {
             const std::string text(timeline.owned_payload.begin(), timeline.owned_payload.end());
@@ -2876,7 +2877,11 @@ int main() {
                 }
                 ++count;
                 bool found = false;
-                for (std::size_t index = 0; index < plan.objects.size() && index <= timeline.after_object_index; ++index) {
+                const std::size_t limit = timeline.after_object_indices.empty()
+                                              ? 0
+                                              : *std::max_element(timeline.after_object_indices.begin(),
+                                                                  timeline.after_object_indices.end());
+                for (std::size_t index = 0; index < plan.objects.size() && index <= limit; ++index) {
                     const auto& media = plan.objects[index];
                     if (media.kind == CmsfObjectKind::kMedia && media.track_name == media_track &&
                         media.group_id == group && media.object_id == object) {
@@ -2918,6 +2923,64 @@ int main() {
             }
         }
         ok &= expect(whole_clip_timeline_objects == 2, "expected exactly two whole-clip timeline objects");
+
+        // Progressive input lists all of one track before the other, and a media
+        // object can start later than its floor-ms presentation time. The shared
+        // timeline must still be fed in media-time order, wait for every track it
+        // lists, and not be due before the media it lists.
+        {
+            SegmentedMp4 progressive = multitrack_segmented;
+            const auto add = [&](const std::string& track, std::size_t group, std::uint64_t time_us,
+                                 std::uint64_t start_offset_us) {
+                MediaFragment fragment;
+                fragment.group_id = group;
+                fragment.object_id = 0;
+                fragment.track_name = track;
+                fragment.start_time_us = time_us + start_offset_us;
+                fragment.earliest_presentation_time_us = time_us;
+                fragment.payload.owned_bytes = {1, 2, 3};
+                progressive.fragments.push_back(std::move(fragment));
+            };
+            for (std::size_t i = 0; i <= 3; ++i) {
+                add("vide_1", i, i * 1000000, 0);
+            }
+            for (std::size_t i = 0; i <= 30; ++i) {
+                add("soun_2", i, i * 100000, 400);
+            }
+            const auto shared = build_publish_plan(progressive, DraftVersion::kDraft14, false, true, false, {},
+                                                   MsfVersion::k02, /*msf_timeline_per_track=*/false,
+                                                   /*msf_timeline_growing=*/true);
+            const CmsfObject* first_timeline = nullptr;
+            for (const auto& object : shared.objects) {
+                if (object.track_name == "timeline" && first_timeline == nullptr) {
+                    first_timeline = &object;
+                }
+            }
+            ok &= expect(first_timeline != nullptr, "expected a shared growing timeline for progressive input");
+            if (first_timeline != nullptr) {
+                const std::string body(first_timeline->owned_payload.begin(), first_timeline->owned_payload.end());
+                std::size_t records = 0;
+                for (std::size_t pos = body.find("],0]"); pos != std::string::npos; pos = body.find("],0]", pos + 1)) {
+                    ++records;
+                }
+                ok &= expect(records >= 7,
+                             "expected the first shared timeline object to hold audio and video records "
+                             "(fed in media-time order), got " + std::to_string(records));
+            }
+            for (const auto& object : shared.objects) {
+                if (object.track_name != "timeline") {
+                    continue;
+                }
+                std::set<std::string> listed_tracks;
+                for (const std::size_t index : object.after_object_indices) {
+                    ok &= expect(object.media_time_us >= shared.objects[index].media_time_us,
+                                 "expected a timeline object not to be due before the media it lists");
+                    listed_tracks.insert(shared.objects[index].track_name);
+                }
+                ok &= expect(listed_tracks.size() == 2 || object.object_id == 0 || object.group_id == 0,
+                             "expected a shared timeline object to gate on both tracks it lists");
+            }
+        }
 
         SegmentedMp4 single_input = growing_input;
         single_input.tracks.pop_back();

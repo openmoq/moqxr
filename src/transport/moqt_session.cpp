@@ -6461,9 +6461,11 @@ TransportStatus serve_subscriptions(PublisherTransport& transport,
                     }
 
                     if (object.pace_with_media &&
-                        object.after_object_index != std::numeric_limits<std::size_t>::max() &&
-                        object_still_pending_in_subscriptions(plan, active_subscriptions,
-                                                              object.after_object_index)) {
+                        std::any_of(object.after_object_indices.begin(), object.after_object_indices.end(),
+                                    [&](std::size_t index) {
+                                        return object_still_pending_in_subscriptions(plan, active_subscriptions,
+                                                                                     index);
+                                    })) {
                         not_due_candidates.push_back(selected);
                         continue;
                     }

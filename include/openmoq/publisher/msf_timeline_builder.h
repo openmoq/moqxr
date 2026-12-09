@@ -24,6 +24,9 @@ struct TimelineObject {
     std::string payload;           // JSON array of [mediaTimeMs,[group,object],wallclockMs]
     std::uint64_t media_time_us = 0;  // media time of the newest record the object covers
     std::size_t newest_ref = 0;       // largest caller ref among the covered records
+    // The largest ref of each source (ascending source id) among the covered
+    // records: what a sender must have sent before this object may go out.
+    std::vector<std::size_t> refs;
 };
 
 // Turns published-media records into timeline objects. The first object of each
@@ -34,12 +37,14 @@ class TimelineBuilder {
 public:
     explicit TimelineBuilder(TimelineOptions options);
 
-    // ref is an opaque caller index (for the file path, the plan object index).
+    // ref is an opaque caller index (for the file path, the plan object index);
+    // source identifies the track a record came from, for TimelineObject::refs.
     void add_record(std::uint64_t media_time_ms,
                     std::size_t group_id,
                     std::size_t object_id,
                     std::uint64_t wallclock_ms,
-                    std::size_t ref);
+                    std::size_t ref,
+                    std::size_t source = 0);
 
     // Returns at most one object, when the update floor has passed.
     std::vector<TimelineObject> take_ready();
@@ -53,6 +58,7 @@ private:
         std::size_t object_id = 0;
         std::uint64_t wallclock_ms = 0;
         std::size_t ref = 0;
+        std::size_t source = 0;
     };
 
     std::vector<TimelineObject> emit(bool force);

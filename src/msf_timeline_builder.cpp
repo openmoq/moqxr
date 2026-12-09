@@ -12,8 +12,9 @@ void TimelineBuilder::add_record(std::uint64_t media_time_ms,
                                  std::size_t group_id,
                                  std::size_t object_id,
                                  std::uint64_t wallclock_ms,
-                                 std::size_t ref) {
-    const Record record{group_id, object_id, wallclock_ms, ref};
+                                 std::size_t ref,
+                                 std::size_t source) {
+    const Record record{group_id, object_id, wallclock_ms, ref, source};
     if (!any_record_) {
         any_record_ = true;
         group_start_ms_ = media_time_ms;
@@ -67,6 +68,7 @@ TimelineObject TimelineBuilder::build_object(bool independent) {
     payload << '[';
     bool first = true;
     std::uint64_t newest_ms = 0;
+    std::map<std::size_t, std::size_t> max_ref_by_source;
     for (auto it = source->lower_bound(cutoff); it != source->end(); ++it) {
         if (!first) {
             payload << ',';
@@ -77,6 +79,14 @@ TimelineObject TimelineBuilder::build_object(bool independent) {
                 << ']';
         newest_ms = std::max(newest_ms, it->first);
         object.newest_ref = std::max(object.newest_ref, record.ref);
+        auto [ref_it, inserted] = max_ref_by_source.try_emplace(record.source, record.ref);
+        if (!inserted) {
+            ref_it->second = std::max(ref_it->second, record.ref);
+        }
+    }
+    for (const auto& [source, ref] : max_ref_by_source) {
+        static_cast<void>(source);
+        object.refs.push_back(ref);
     }
     payload << ']';
     object.payload = payload.str();

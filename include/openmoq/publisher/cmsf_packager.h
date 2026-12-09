@@ -40,10 +40,10 @@ struct CmsfObject {
     std::uint8_t sap_type = 0;   // concrete CMSF SAP type 0..3 when has_sap_type
     bool has_sap_type = false;   // true: sap_type was computed (carried from MediaFragment)
     // A growing timeline object: a metadata object paced by media_time_us like
-    // media, and not sent before the plan object at after_object_index (the
-    // newest media object it lists) has been admitted for sending.
+    // media, and not sent before every plan object at after_object_indices (the
+    // newest media object it lists on each track) has been admitted for sending.
     bool pace_with_media = false;
-    std::size_t after_object_index = std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> after_object_indices;
     ByteSpan payload;
     std::vector<std::uint8_t> owned_payload;
     std::vector<ObjectProperty> properties{};
