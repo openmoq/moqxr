@@ -96,4 +96,17 @@ std::string msf_timeline_track_name(std::string_view media_track_name) {
     return "timeline_" + std::string(media_track_name);
 }
 
+std::vector<std::string> msf_timeline_track_names(const std::vector<std::string>& media_track_names,
+                                                  bool per_track) {
+    std::vector<std::string> names;
+    if (per_track && media_track_names.size() > 1) {
+        for (const auto& name : media_track_names) {
+            names.push_back(msf_timeline_track_name(name));
+        }
+    } else {
+        names.push_back(msf_timeline_track_name());
+    }
+    return names;
+}
+
 }  // namespace openmoq::publisher

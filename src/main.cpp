@@ -4,6 +4,7 @@
 #include "openmoq/publisher/endpoint_failover.h"
 #include "openmoq/publisher/live_srt_config.h"
 #include "openmoq/publisher/live_dash_ingest.h"
+#include "openmoq/publisher/live_timeline.h"
 #include "openmoq/publisher/msf_url.h"
 #include "openmoq/publisher/publisher_api.h"
 #include "openmoq/publisher/transport/moqt_session.h"
@@ -349,6 +350,8 @@ int main(int argc, char** argv) {
             dash_config.path_prefix = options.dash_path_prefix;
             dash_config.queue_depth = options.dash_queue_depth;
             dash_config.initial_group_id = options.initial_group_id;
+            dash_config.msf_timeline = options.include_msf_timeline;
+            dash_config.msf_timeline_per_track = options.msf_timeline_per_track;
             LiveDashIngestServer dash_server(dash_config);
             const DashStopRegistration dash_stop_registration(dash_stop, dash_server);
             const auto start_status = dash_server.start();
@@ -366,6 +369,12 @@ int main(int argc, char** argv) {
             if (source.tracks.empty()) {
                 dash_server.stop();
                 throw std::runtime_error("DASH ingest did not receive any tracks before publishing");
+            }
+            if (options.include_msf_timeline) {
+                LiveTimelineOptions timeline_options;
+                timeline_options.per_track = options.msf_timeline_per_track;
+                timeline_options.msf_version = options.msf_version;
+                source = with_msf_timeline(std::move(source), timeline_options);
             }
             if (!options.endpoint.has_value()) {
                 // Dry run: render the live plan without touching the network.

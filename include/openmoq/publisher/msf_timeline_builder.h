@@ -71,4 +71,10 @@ private:
 std::string msf_timeline_track_name();
 std::string msf_timeline_track_name(std::string_view media_track_name);
 
+// The timeline track names for a set of media tracks: one per media track when
+// per_track is set and there is more than one media track, otherwise one shared
+// "timeline" track. Used by the catalog and by the live feeder so they agree.
+std::vector<std::string> msf_timeline_track_names(const std::vector<std::string>& media_track_names,
+                                                  bool per_track);
+
 }  // namespace openmoq::publisher
