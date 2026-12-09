@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -38,6 +39,11 @@ struct CmsfObject {
     std::uint64_t media_duration_us = 0;
     std::uint8_t sap_type = 0;   // concrete CMSF SAP type 0..3 when has_sap_type
     bool has_sap_type = false;   // true: sap_type was computed (carried from MediaFragment)
+    // A growing timeline object: a metadata object paced by media_time_us like
+    // media, and not sent before the plan object at after_object_index (the
+    // newest media object it lists) has been admitted for sending.
+    bool pace_with_media = false;
+    std::size_t after_object_index = std::numeric_limits<std::size_t>::max();
     ByteSpan payload;
     std::vector<std::uint8_t> owned_payload;
     std::vector<ObjectProperty> properties{};
@@ -66,6 +72,11 @@ struct PublishPlan {
 // depending on that track only and listing only its Locations. Otherwise one
 // timeline track covers every media track. No effect unless include_msf_timeline.
 //
+// msf_timeline_growing: with include_msf_timeline, publish each timeline track
+// as a series of timeline groups (MSF-02 7.3) that grow with the media and are
+// paced with it, instead of one whole-clip object. The caller sets it for paced
+// publishes that are not VOD and not looped.
+//
 // drm_systems: deployment configuration (licence/cert URLs, robustness) for
 // DRM systems found in the media by system_id. A configured system the media
 // carries no pssh for is ignored. Defaults to empty so every existing call
@@ -83,7 +94,8 @@ PublishPlan build_publish_plan(const SegmentedMp4& segmented_mp4,
                                bool vod,
                                const std::vector<DrmSystemConfig>& drm_systems,
                                MsfVersion msf_version = MsfVersion::k02,
-                               bool msf_timeline_per_track = false);
+                               bool msf_timeline_per_track = false,
+                               bool msf_timeline_growing = false);
 std::string render_publish_plan(const PublishPlan& plan);
 PublishPlan materialize_publish_plan(const PublishPlan& plan, std::span<const std::uint8_t> bytes);
 void emit_plan_objects(const PublishPlan& plan,

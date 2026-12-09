@@ -341,7 +341,8 @@ PreparedPublish Publisher::prepare_file(const std::filesystem::path& path) const
                                    config_.vod,
                                    config_.drm_systems,
                                    config_.msf_version,
-                                   config_.msf_timeline_per_track),
+                                   config_.msf_timeline_per_track,
+                                   config_.paced && !config_.loop && !config_.vod),
     });
 }
 
@@ -369,7 +370,8 @@ PreparedPublish Publisher::prepare_stream(std::istream& input, std::string_view 
                                    config_.vod,
                                    config_.drm_systems,
                                    config_.msf_version,
-                                   config_.msf_timeline_per_track),
+                                   config_.msf_timeline_per_track,
+                                   config_.paced && !config_.loop && !config_.vod),
     });
 }
 

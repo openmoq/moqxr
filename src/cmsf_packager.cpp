@@ -1,4 +1,5 @@
 #include "openmoq/publisher/cmsf_packager.h"
+#include "openmoq/publisher/msf_timeline_builder.h"
 #include "openmoq/publisher/cenc.h"
 #include "openmoq/publisher/drm_config.h"
 #include "openmoq/publisher/encoded_sample.h"
@@ -110,13 +111,6 @@ std::string sap_track_name(std::string_view media_track_name) {
     return std::string(media_track_name) + "_sap";
 }
 
-std::string msf_timeline_track_name() {
-    return "timeline";
-}
-
-std::string msf_timeline_track_name(std::string_view media_track_name) {
-    return "timeline_" + std::string(media_track_name);
-}
 
 std::uint32_t next_synthetic_track_id(const std::vector<TrackDescription>& tracks) {
     std::uint32_t next_id = 1;
@@ -458,7 +452,8 @@ PublishPlan build_publish_plan(const SegmentedMp4& segmented_mp4,
                                bool vod,
                                const std::vector<DrmSystemConfig>& drm_systems,
                                MsfVersion msf_version,
-                               bool msf_timeline_per_track) {
+                               bool msf_timeline_per_track,
+                               bool msf_timeline_growing) {
     const bool per_track_timeline = include_msf_timeline && msf_timeline_per_track && segmented_mp4.tracks.size() > 1;
     std::vector<TrackDescription> tracks = segmented_mp4.tracks;
     std::uint32_t synthetic_track_id = next_synthetic_track_id(tracks);
@@ -647,7 +642,27 @@ PublishPlan build_publish_plan(const SegmentedMp4& segmented_mp4,
         .owned_payload = catalog_payload,
     });
 
+    const bool growing_timeline = include_msf_timeline && msf_timeline_growing;
+    std::map<std::string, TimelineBuilder> timeline_builders;
+    const auto push_timeline_objects = [&](const std::string& timeline_track, std::vector<TimelineObject> objects) {
+        for (auto& timeline_object : objects) {
+            plan.objects.push_back({
+                .kind = CmsfObjectKind::kMetadata,
+                .track_name = timeline_track,
+                .group_id = timeline_object.group_id,
+                .object_id = timeline_object.object_id,
+                .media_time_us = timeline_object.media_time_us,
+                .pace_with_media = true,
+                .after_object_index = timeline_object.newest_ref,
+                .payload = {},
+                .owned_payload = std::vector<std::uint8_t>(timeline_object.payload.begin(),
+                                                           timeline_object.payload.end()),
+            });
+        }
+    };
+
     for (const auto& fragment : segmented_mp4.fragments) {
+        const std::size_t fragment_plan_index = plan.objects.size();
         plan.objects.push_back({
             .kind = CmsfObjectKind::kMedia,
             .track_name = fragment.track_name,
@@ -661,9 +676,26 @@ PublishPlan build_publish_plan(const SegmentedMp4& segmented_mp4,
             .owned_payload = fragment.payload.owned_bytes,
             .properties = fragment.properties,
         });
+        if (growing_timeline) {
+            const std::string timeline_track =
+                per_track_timeline ? msf_timeline_track_name(fragment.track_name) : msf_timeline_track_name();
+            auto builder_it = timeline_builders.try_emplace(timeline_track, TimelineOptions{}).first;
+            builder_it->second.add_record(msf_version == MsfVersion::k02
+                                              ? floor_us_to_ms(fragment.earliest_presentation_time_us)
+                                              : round_us_to_ms(fragment.start_time_us),
+                                          fragment.group_id, fragment.object_id, 0, fragment_plan_index);
+            push_timeline_objects(timeline_track, builder_it->second.take_ready());
+        }
+    }
+    if (growing_timeline) {
+        for (auto& [timeline_track, builder] : timeline_builders) {
+            push_timeline_objects(timeline_track, builder.finish());
+        }
     }
 
-    if (per_track_timeline) {
+    if (growing_timeline) {
+        // The growing timeline objects above replace the whole-clip objects.
+    } else if (per_track_timeline) {
         for (const auto& media_track : segmented_mp4.tracks) {
             plan.objects.push_back({
                 .kind = CmsfObjectKind::kMetadata,
