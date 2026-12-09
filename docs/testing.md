@@ -262,6 +262,12 @@ Include MSF media timeline output explicitly:
 ./build/openmoq-publisher --input sample.mp4 --msf-timeline --dump-plan
 ```
 
+Publish one media timeline track per media track (`timeline_<track>`, each depending on that track only) instead of one shared `timeline` track:
+
+```bash
+./build/openmoq-publisher --input sample.mp4 --msf-timeline-per-track --dump-plan
+```
+
 Use stdin when the source is already being produced by another command:
 
 ```bash

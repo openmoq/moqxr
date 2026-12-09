@@ -513,6 +513,11 @@ int main() {
         const CliOptions options =
             parse({"openmoq-publisher", "--input", "sample.mp4", "--msf-timeline"});
         ok &= expect(options.include_msf_timeline, "expected --msf-timeline to enable MSF timeline track creation");
+        ok &= expect(!options.msf_timeline_per_track, "expected --msf-timeline alone to keep the shared timeline track");
+        const auto per_track =
+            parse({"openmoq-publisher", "--input", "sample.mp4", "--msf-timeline-per-track"});
+        ok &= expect(per_track.include_msf_timeline && per_track.msf_timeline_per_track,
+                     "expected --msf-timeline-per-track to enable per-track MSF timeline tracks");
     }
 
     {

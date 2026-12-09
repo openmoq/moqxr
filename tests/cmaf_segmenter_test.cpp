@@ -1767,6 +1767,21 @@ int main() {
                  "expected MSF media timeline object after catalog");
     ok &= expect_contains(object_text(multitrack_msf_timeline_plan.objects[1]), "[]",
                          "expected empty MSF media timeline for init-only plan");
+    {
+        const auto per_track_plan = build_publish_plan(multitrack_segmented, DraftVersion::kDraft14, false, true, false, {},
+                                                       MsfVersion::k02, /*msf_timeline_per_track=*/true);
+        const std::string per_track_catalog(per_track_plan.objects.front().owned_payload.begin(),
+                                            per_track_plan.objects.front().owned_payload.end());
+        ok &= expect(per_track_plan.objects.size() == 3,
+                     "expected catalog plus one MSF media timeline object per media track");
+        ok &= expect(per_track_plan.objects[1].track_name == "timeline_vide_1" &&
+                         per_track_plan.objects[2].track_name == "timeline_soun_2",
+                     "expected per-track MSF media timeline objects named for their media track");
+        ok &= expect_contains(per_track_catalog, "\"name\":\"timeline_vide_1\"", "expected video media timeline track in catalog");
+        ok &= expect_contains(per_track_catalog, "\"name\":\"timeline_soun_2\"", "expected audio media timeline track in catalog");
+        ok &= expect_not_contains(per_track_catalog, "\"name\":\"timeline\"",
+                                  "expected no shared MSF media timeline track in per-track mode");
+    }
     ok &= expect(multitrack_sap_plan.objects[1].track_name == "vide_1_sap", "expected video SAP object after catalog");
     ok &= expect(multitrack_sap_plan.objects[2].track_name == "soun_2_sap", "expected audio SAP object after catalog");
     ok &= expect_contains(object_text(multitrack_sap_plan.objects[1]), "[]", "expected empty SAP timeline for init-only video plan");

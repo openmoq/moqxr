@@ -12,7 +12,7 @@ namespace {
 PublishPlan package(const SegmentedMp4& segmented, const PublisherConfig& config) {
     return build_publish_plan(segmented, config.draft_version, config.include_sap,
                               config.include_msf_timeline, config.vod, config.drm_systems,
-                              config.msf_version);
+                              config.msf_version, config.msf_timeline_per_track);
 }
 
 void preserve_chunk_boxes(SegmentedMp4& segmented, const ParsedMp4& parsed) {

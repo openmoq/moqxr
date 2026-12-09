@@ -4890,6 +4890,55 @@ int main() {
     }
 
     {
+        // Paced publish with a higher-priority audio track (subscriber priority 0)
+        // and a lower-priority video track. The scheduler must not sleep on a
+        // not-yet-due audio object while a video object is already due: video
+        // object '0' (50 ms) is due long before audio object 'E' (400 ms).
+        MockTransport transport;
+        queue_draft16_scheduling_prefix(transport);
+        transport.reads[0].push_back(encode_subscribe_message(
+            1, kTestTrackNamespace, "video", 1, DraftVersion::kDraft16, 0, 0, 128, 1));
+        transport.reads[0].push_back(encode_subscribe_message(
+            3, kTestTrackNamespace, "audio", 1, DraftVersion::kDraft16, 0, 0, 0, 1));
+        std::vector<SchedulingObjectSpec> specs;
+        for (int i = 0; i < 4; ++i) {
+            specs.push_back({.track_name = "video", .group_id = 0, .subgroup_id = 0,
+                             .object_id = static_cast<std::size_t>(i),
+                             .media_time_us = static_cast<std::uint64_t>(50000 + i * 100000),
+                             .marker = static_cast<std::uint8_t>('0' + i)});
+        }
+        for (int i = 0; i < 5; ++i) {
+            specs.push_back({.track_name = "audio", .group_id = 0, .subgroup_id = 0,
+                             .object_id = static_cast<std::size_t>(i),
+                             .media_time_us = static_cast<std::uint64_t>(i * 100000),
+                             .marker = static_cast<std::uint8_t>('A' + i)});
+        }
+        const PublishPlan plan = make_scheduling_plan(specs);
+        MoqtSession session(transport, std::string(kTestTrackNamespace), false, false, /*paced=*/true);
+        ok &= expect(session.connect(endpoint, tls).ok, "expected paced priority session connect to succeed");
+        status = session.publish(plan);
+        ok &= expect(status.ok, "expected paced priority publish to succeed");
+
+        std::vector<std::uint8_t> markers;
+        for (const auto& write : transport.writes) {
+            if (write.stream_id == 0 || write.bytes.empty()) {
+                continue;
+            }
+            const std::uint8_t marker = write.bytes.back();
+            if ((marker >= '0' && marker <= '3') || (marker >= 'A' && marker <= 'E')) {
+                markers.push_back(marker);
+            }
+        }
+        const auto video_first = std::find(markers.begin(), markers.end(), '0');
+        const auto audio_last = std::find(markers.begin(), markers.end(), 'E');
+        ok &= expect(video_first != markers.end() && audio_last != markers.end(),
+                     "expected paced priority test to serve both tracks");
+        ok &= expect(video_first < audio_last,
+                     "expected a due lower-priority video object to be served before the last, "
+                     "not-yet-due higher-priority audio object (no head-of-line blocking in paced mode)");
+    }
+
+    {
         MockTransport transport;
         queue_draft16_scheduling_prefix(transport);
         transport.reads[0].push_back(encode_subscribe_message(

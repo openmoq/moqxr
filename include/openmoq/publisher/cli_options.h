@@ -73,6 +73,7 @@ struct CliOptions {
     bool publish_catalog = false;
     bool include_sap = false;
     bool include_msf_timeline = false;
+    bool msf_timeline_per_track = false;
     bool split_cmaf_chunks = true;
     bool stream_per_object = false;
     bool paced = false;

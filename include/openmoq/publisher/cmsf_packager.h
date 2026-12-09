@@ -61,6 +61,11 @@ struct PublishPlan {
 // false because this publisher is live, or simulating live, unless
 // explicitly configured otherwise.
 //
+// msf_timeline_per_track: when true and the asset has more than one media track,
+// publish one media timeline track per media track (timeline_<track>), each
+// depending on that track only and listing only its Locations. Otherwise one
+// timeline track covers every media track. No effect unless include_msf_timeline.
+//
 // drm_systems: deployment configuration (licence/cert URLs, robustness) for
 // DRM systems found in the media by system_id. A configured system the media
 // carries no pssh for is ignored. Defaults to empty so every existing call
@@ -77,7 +82,8 @@ PublishPlan build_publish_plan(const SegmentedMp4& segmented_mp4,
                                bool include_msf_timeline,
                                bool vod,
                                const std::vector<DrmSystemConfig>& drm_systems,
-                               MsfVersion msf_version = MsfVersion::k02);
+                               MsfVersion msf_version = MsfVersion::k02,
+                               bool msf_timeline_per_track = false);
 std::string render_publish_plan(const PublishPlan& plan);
 PublishPlan materialize_publish_plan(const PublishPlan& plan, std::span<const std::uint8_t> bytes);
 void emit_plan_objects(const PublishPlan& plan,

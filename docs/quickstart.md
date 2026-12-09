@@ -48,7 +48,7 @@ The output directory should contain:
 - one `*_probe.mp4` file per emitted media object for direct `ffprobe` use
 - `publish-plan.txt`
 
-When `--msf-timeline` is enabled, the output directory also contains `timeline_g0_o0.json` with explicit MSF media timeline records. When `--sap` is enabled, the output directory also contains one `*_sap_g*_o*.json` file per emitted SAP event timeline object.
+When `--msf-timeline` is enabled, the output directory also contains `timeline_g0_o0.json` with explicit MSF media timeline records (with `--msf-timeline-per-track` and more than one media track, one `timeline_<track>_g0_o0.json` per media track). When `--sap` is enabled, the output directory also contains one `*_sap_g*_o*.json` file per emitted SAP event timeline object.
 
 ## Opt In to LOCMAF
 
@@ -553,6 +553,7 @@ config, token generation, relay connection, and focused-test workflow.
 
 - default output includes the `catalog` object plus media objects
 - `--msf-timeline` additionally creates a `timeline` media timeline track and metadata object
+- `--msf-timeline-per-track` (implies `--msf-timeline`) creates one `timeline_<track>` media timeline track per media track instead, each depending on and listing the Locations of that track only; use it when a player seeks by applying a timeline entry to the track it depends on
 - `--msf-version 01|02` selects the catalog draft: `02` (default) writes a `draft-ietf-moq-msf-02` catalog
   (`"version":"draft-02"`) and `01` the earlier `"version":"1"` form; see
   [protocol-mapping](protocol-mapping.md#msf-catalog) for the differences. The libmoq publishing backend

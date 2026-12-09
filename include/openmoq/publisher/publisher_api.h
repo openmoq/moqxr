@@ -63,6 +63,8 @@ struct PublisherConfig {
     bool moq_impl_id = false;
     bool include_sap = false;
     bool include_msf_timeline = false;
+    // With include_msf_timeline: one timeline track per media track instead of one shared track.
+    bool msf_timeline_per_track = false;
     bool split_cmaf_chunks = true;
     bool live_stream_per_object = false;
     bool paced = false;
