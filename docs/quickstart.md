@@ -553,6 +553,7 @@ config, token generation, relay connection, and focused-test workflow.
 
 - default output includes the `catalog` object plus media objects
 - `--msf-timeline` additionally creates a `timeline` media timeline track and metadata object
+- With `--paced` (and not `--vod` or `--loop`) a timeline track grows with the media: timeline groups of about 10 s, an independent object first and incremental objects after it, each sent after the media it describes
 - `--msf-timeline-per-track` (implies `--msf-timeline`) creates one `timeline_<track>` media timeline track per media track instead, each depending on and listing the Locations of that track only; use it when a player seeks by applying a timeline entry to the track it depends on
 - `--msf-version 01|02` selects the catalog draft: `02` (default) writes a `draft-ietf-moq-msf-02` catalog
   (`"version":"draft-02"`) and `01` the earlier `"version":"1"` form; see
