@@ -715,6 +715,11 @@ CliOptions parse_cli_options(int argc, char** argv) {
                                  "follows the video groups");
     }
 
+    if (options.audio_group_frames != 1 && options.live_source == LiveSourceKind::kDash) {
+        std::cerr << "warning: --audio-group-frames with --live-source dash ends each group's stream when the next "
+                     "group starts, not on its last frame\n";
+    }
+
     if (options.publisher_priorities) {
         if (!is_draft18_or_later(options.draft_version)) {
             throw std::runtime_error("--publisher-priority requires --draft 18 or later");
