@@ -17,6 +17,9 @@ struct LiveTimelineOptions {
     bool per_track = false;                   // one timeline track per media track
     std::uint64_t window_ms = 300000;         // live trim window for independent objects
     MsfVersion msf_version = MsfVersion::k02;
+    // First Group ID of the timeline tracks (MoQT 2.5: a restarted publisher
+    // numbers its groups above the ones it used before).
+    std::size_t initial_group_id = 0;
     std::function<std::uint64_t()> wallclock_ms;                        // default: system clock
     std::function<std::chrono::steady_clock::time_point()> now;         // default: steady clock
     std::chrono::milliseconds tick{500};      // wall-clock gap after which pending records are released

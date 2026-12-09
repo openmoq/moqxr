@@ -374,6 +374,7 @@ int main(int argc, char** argv) {
                 LiveTimelineOptions timeline_options;
                 timeline_options.per_track = options.msf_timeline_per_track;
                 timeline_options.msf_version = options.msf_version;
+                timeline_options.initial_group_id = static_cast<std::size_t>(options.initial_group_id);
                 source = with_msf_timeline(std::move(source), timeline_options);
             }
             if (!options.endpoint.has_value()) {

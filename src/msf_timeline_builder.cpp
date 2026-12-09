@@ -6,7 +6,7 @@
 
 namespace openmoq::publisher {
 
-TimelineBuilder::TimelineBuilder(TimelineOptions options) : options_(options) {}
+TimelineBuilder::TimelineBuilder(TimelineOptions options) : options_(options), group_id_(options.first_group_id) {}
 
 void TimelineBuilder::add_record(std::uint64_t media_time_ms,
                                  std::size_t group_id,

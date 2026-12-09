@@ -15,6 +15,7 @@ struct TimelineOptions {
     std::uint64_t group_length_ms = 10000;  // a new timeline group starts this often
     std::uint64_t update_floor_ms = 500;    // minimum media time between timeline objects
     std::uint64_t window_ms = 0;            // 0 keeps every record in independent objects
+    std::size_t first_group_id = 0;         // Group ID of the first timeline group
 };
 
 struct TimelineObject {

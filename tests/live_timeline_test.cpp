@@ -185,5 +185,23 @@ int main() {
         ok &= expect(timeline_objects == 0, "expected no timeline records from catalog or track-change objects");
     }
 
+    {
+        auto fake = std::make_shared<FakeInner>();
+        fake->script.push_back(media("video", 5, 0, 0));
+        fake->finished = true;
+        auto clock = std::make_shared<Clock>();
+        LiveTimelineOptions options = make_options(clock);
+        options.initial_group_id = 40;
+        LiveObjectSource source = with_msf_timeline(make_inner(fake, {"video"}), options);
+        std::optional<LiveObject> timeline;
+        while (auto object = source.next_object()) {
+            if (object->track_name == "timeline") {
+                timeline = *object;
+            }
+        }
+        ok &= expect(timeline.has_value() && timeline->group_id == 40,
+                     "expected the timeline track to start at the configured initial Group ID");
+    }
+
     return ok ? 0 : 1;
 }

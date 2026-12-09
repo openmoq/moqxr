@@ -130,6 +130,16 @@ int main() {
                      "expected media_time_us to be the newest covered record in microseconds");
     }
 
+    {
+        TimelineOptions options;
+        options.first_group_id = 7;
+        TimelineBuilder builder{options};
+        builder.add_record(0, 0, 0, 0, 0);
+        const auto objects = builder.finish();
+        ok &= expect(objects.size() == 1 && objects[0].group_id == 7 && objects[0].object_id == 0,
+                     "expected the first timeline group to use first_group_id");
+    }
+
     ok &= expect(openmoq::publisher::msf_timeline_track_name() == "timeline",
                  "expected the shared timeline track name");
     ok &= expect(openmoq::publisher::msf_timeline_track_name("vide_1") == "timeline_vide_1",

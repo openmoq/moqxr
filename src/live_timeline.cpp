@@ -38,6 +38,7 @@ LiveTimelineFeeder::LiveTimelineFeeder(const std::vector<std::string>& media_tra
     }
     TimelineOptions builder_options;
     builder_options.window_ms = options_.window_ms;
+    builder_options.first_group_id = options_.initial_group_id;
     timeline_track_names_ = msf_timeline_track_names(media_track_names_, options_.per_track);
     for (const auto& name : timeline_track_names_) {
         builders_.try_emplace(name, builder_options);
