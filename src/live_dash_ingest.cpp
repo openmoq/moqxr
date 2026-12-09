@@ -1,4 +1,5 @@
 #include "openmoq/publisher/live_dash_ingest.h"
+#include "openmoq/publisher/live_timeline.h"
 #include "openmoq/publisher/msf_timeline_builder.h"
 #include "loc_packager.h"
 
@@ -801,22 +802,8 @@ LiveObject LiveDashIngestSession::build_catalog_locked() {
         for (const auto& registered : tracks_) {
             media_track_names.push_back(registered.description.track_name);
         }
-        const bool per_track = msf_timeline_per_track_ && media_track_names.size() > 1;
-        std::uint32_t timeline_track_id = static_cast<std::uint32_t>(tracks_.size()) + 1;
-        const auto timeline_names = msf_timeline_track_names(media_track_names, msf_timeline_per_track_);
-        for (std::size_t index = 0; index < timeline_names.size(); ++index) {
-            TrackDescription timeline{
-                .track_id = timeline_track_id++,
-                .handler_type = "meta",
-                .codec = {},
-                .sample_entry_type = "mediatimeline",
-                .track_name = timeline_names[index],
-                .packaging = "mediatimeline",
-                .event_type = {},
-                .mime_type = "application/json",
-                .depends = per_track ? std::vector<std::string>{media_track_names[index]} : media_track_names,
-                .protection = std::nullopt,
-            };
+        for (const auto& timeline : live_timeline_catalog_tracks(
+                 media_track_names, msf_timeline_per_track_, static_cast<std::uint32_t>(tracks_.size()) + 1)) {
             msf_catalog.tracks.push_back(make_msf_track(timeline, /*is_live=*/true, std::nullopt, 0, msf_version_));
         }
     }

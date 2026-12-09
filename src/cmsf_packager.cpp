@@ -902,7 +902,8 @@ LiveCatalog build_live_catalog(const std::vector<TrackDescription>& tracks,
                                bool is_live,
                                const std::vector<DrmSystemConfig>& drm_systems,
                                std::optional<std::uint32_t> video_alt_group,
-                               MsfVersion msf_version) {
+                               MsfVersion msf_version,
+                               const std::vector<TrackDescription>& timeline_tracks) {
     LiveCatalog result;
 
     // Build per-track init segments (single-track moov), matching the static file publish path.
@@ -974,6 +975,11 @@ LiveCatalog build_live_catalog(const std::vector<TrackDescription>& tracks,
         }
 
         msf_catalog.tracks.push_back(std::move(msf_track));
+    }
+
+    // Media timeline tracks (MSF section 7) carry no init data or protection.
+    for (const auto& timeline : timeline_tracks) {
+        msf_catalog.tracks.push_back(make_msf_track(timeline, is_live, std::nullopt, 0, msf_version));
     }
 
     // Hoisted out of the per-track loop above: apply_drm_system_configs

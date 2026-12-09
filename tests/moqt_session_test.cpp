@@ -10529,6 +10529,43 @@ int main() {
     }
 
     {
+        // stdin live input publishes growing media timeline tracks when asked to:
+        // the catalog lists the timeline and timeline objects follow the media.
+        const auto run_live_timeline = [&](bool timeline_enabled) {
+            MockTransport live_transport;
+            queue_draft16_scheduling_prefix(live_transport);
+            MoqtSession live_session(live_transport, std::string(kTestTrackNamespace), /*auto_forward=*/true, /*publish_catalog=*/true,
+                                     false, std::chrono::seconds(1));
+            if (timeline_enabled) {
+                live_session.set_msf_timeline(true, false);
+            }
+            ok &= expect(live_session.connect(endpoint, tls).ok, "expected live timeline session to connect");
+            const auto live_bytes = concat({make_live_init_mp4(), make_live_media_fragment(0, 0xA1),
+                                            make_live_media_fragment(1000, 0xA2), make_live_media_fragment(2000, 0xA3)});
+            std::istringstream live_input(std::string(live_bytes.begin(), live_bytes.end()));
+            const auto live_status = live_session.publish_live(live_input, DraftVersion::kDraft16, true);
+            ok &= expect(live_status.ok, "expected live timeline publish to succeed: " + live_status.message);
+            std::string all_bytes;
+            for (const auto& write : live_transport.writes) {
+                all_bytes.append(write.bytes.begin(), write.bytes.end());
+            }
+            for (const auto& write : live_transport.object_write_attempts) {
+                all_bytes.append(write.bytes.begin(), write.bytes.end());
+            }
+            return all_bytes;
+        };
+        const std::string without_timeline = run_live_timeline(false);
+        ok &= expect(without_timeline.find("[[") == std::string::npos,
+                     "expected no timeline object on stdin live input by default");
+        const std::string with_timeline = run_live_timeline(true);
+        ok &= expect(with_timeline.find("timeline") != std::string::npos,
+                     "expected the stdin live publish to announce a media timeline track");
+        ok &= expect(with_timeline.find("[[41,[1,0],") != std::string::npos &&
+                         with_timeline.find(",[2,0],") != std::string::npos,
+                     "expected a timeline object listing the published media Locations");
+    }
+
+    {
         // Regression for the stack owner's required behavior: once publish_live()
         // has sent PUBLISH_NAMESPACE, a relay that never acknowledges it must NOT
         // cause the session to tear down. moqxr should still publish its tracks

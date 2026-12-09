@@ -126,7 +126,8 @@ LiveCatalog build_live_catalog(const std::vector<TrackDescription>& tracks,
                                bool is_live,
                                const std::vector<DrmSystemConfig>& drm_systems,
                                std::optional<std::uint32_t> video_alt_group = std::nullopt,
-                               MsfVersion msf_version = MsfVersion::k02);
+                               MsfVersion msf_version = MsfVersion::k02,
+                               const std::vector<TrackDescription>& timeline_tracks = {});
 
 // Base64-encoded, track-specific CMAF init segment (ftyp + single-track moov)
 // for the track at track_index within init_segment. This is exactly the value

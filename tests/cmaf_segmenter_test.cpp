@@ -1,6 +1,7 @@
 #include "openmoq/publisher/cmaf_segmenter.h"
 #include "openmoq/publisher/cmsf_packager.h"
 #include "openmoq/publisher/encoded_sample.h"
+#include "openmoq/publisher/live_timeline.h"
 #include "openmoq/publisher/mp4_box.h"
 #include "openmoq/publisher/publisher_api.h"
 
@@ -1809,6 +1810,26 @@ int main() {
                  "expected video initData to contain ftyp and moov boxes");
     ok &= expect(audio_init_boxes[0].type == "ftyp" && audio_init_boxes[1].type == "moov",
                  "expected audio initData to contain ftyp and moov boxes");
+
+    {
+        // A live catalog lists the media timeline tracks it is given, each depending on its media.
+        const auto names = std::vector<std::string>{multitrack_segmented.tracks[0].track_name,
+                                                    multitrack_segmented.tracks[1].track_name};
+        const auto shared = build_live_catalog(
+            multitrack_segmented.tracks, multitrack_init_bytes, true, {}, std::nullopt, MsfVersion::k02,
+            live_timeline_catalog_tracks(names, false, 3));
+        const std::string shared_text(shared.catalog_payload.begin(), shared.catalog_payload.end());
+        ok &= expect_contains(shared_text, "\"name\":\"timeline\"", "expected a shared timeline track in the live catalog");
+        ok &= expect_contains(shared_text, "\"packaging\":\"mediatimeline\"", "expected mediatimeline packaging");
+        const auto per_track = build_live_catalog(
+            multitrack_segmented.tracks, multitrack_init_bytes, true, {}, std::nullopt, MsfVersion::k02,
+            live_timeline_catalog_tracks(names, true, 3));
+        const std::string per_track_text(per_track.catalog_payload.begin(), per_track.catalog_payload.end());
+        ok &= expect_contains(per_track_text, "\"name\":\"timeline_" + names[0] + "\"",
+                              "expected a timeline track per media track");
+        ok &= expect_contains(per_track_text, "\"name\":\"timeline_" + names[1] + "\"",
+                              "expected a timeline track for the second media track");
+    }
 
     const auto live_catalog = build_live_catalog(multitrack_segmented.tracks, multitrack_init_bytes, true);
     const std::string live_catalog_text(live_catalog.catalog_payload.begin(), live_catalog.catalog_payload.end());

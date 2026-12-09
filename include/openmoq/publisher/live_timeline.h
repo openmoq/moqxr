@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "openmoq/publisher/live_object.h"
+#include "openmoq/publisher/mp4_box.h"
 #include "openmoq/publisher/msf_timeline_builder.h"
 #include "openmoq/publisher/msf_version.h"
 
@@ -52,6 +53,12 @@ private:
     std::map<std::string, TimelineBuilder> builders_;
     std::map<std::string, std::chrono::steady_clock::time_point> last_observed_;
 };
+
+// The catalog entries (packaging "mediatimeline") for the timeline tracks of
+// the given media tracks, in the order LiveTimelineFeeder announces them. Each
+// depends on the media track it lists; a shared timeline depends on all of them.
+std::vector<TrackDescription> live_timeline_catalog_tracks(const std::vector<std::string>& media_track_names,
+                                                           bool per_track, std::uint32_t first_track_id);
 
 // Wraps a live source so it also publishes growing media timeline tracks. The
 // returned source lists the inner tracks plus the timeline tracks, returns each

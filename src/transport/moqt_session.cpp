@@ -2,6 +2,7 @@
 #include "openmoq/publisher/transport/moqt_control_messages.h"
 #include "openmoq/publisher/cmaf_segmenter.h"
 #include "openmoq/publisher/live_srt_ingest.h"
+#include "openmoq/publisher/live_timeline.h"
 #include "openmoq/publisher/locmaf_encoder.h"
 #include "openmoq/publisher/loc_codec_profile.h"
 #include "openmoq/publisher/mp4_box.h"
@@ -8718,7 +8719,8 @@ openmoq::publisher::LiveCatalog prepare_live_catalog(
     std::span<const std::uint8_t> init, MediaPackaging packaging,
     LiveLocmafEncoders& encoders, LiveLocEncoders& loc_encoders,
     std::optional<std::uint32_t> video_alt_group = std::nullopt,
-    MsfVersion msf_version = MsfVersion::k02) {
+    MsfVersion msf_version = MsfVersion::k02,
+    const std::vector<openmoq::publisher::TrackDescription>& timeline_tracks = {}) {
     if (packaging == MediaPackaging::kLoc) {
         openmoq::publisher::ParsedMp4 parsed;
         parsed.bytes.assign(init.begin(), init.end());
@@ -8730,7 +8732,7 @@ openmoq::publisher::LiveCatalog prepare_live_catalog(
             track.packaging = "loc";
         }
     }
-    auto catalog = openmoq::publisher::build_live_catalog(tracks, init, true, {}, video_alt_group, msf_version);
+    auto catalog = openmoq::publisher::build_live_catalog(tracks, init, true, {}, video_alt_group, msf_version, timeline_tracks);
     if (packaging != MediaPackaging::kLocmaf) return catalog;
     for (auto& track : tracks) {
         const auto found = std::find_if(catalog.track_initializations.begin(),
@@ -8747,7 +8749,7 @@ openmoq::publisher::LiveCatalog prepare_live_catalog(
                       << track.track_name << ": " << error.what() << '\n';
         }
     }
-    return openmoq::publisher::build_live_catalog(tracks, init, true, {}, video_alt_group, msf_version);
+    return openmoq::publisher::build_live_catalog(tracks, init, true, {}, video_alt_group, msf_version, timeline_tracks);
 }
 
 class LiveSrtLocConverter {
@@ -10341,9 +10343,20 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
     LiveLocmafEncoders locmaf_encoders;
     LiveLocEncoders loc_encoders;
     openmoq::publisher::LiveCatalog live_catalog;
+    // Timeline tracks are published like media tracks: this lists every track
+    // the session announces and gates, media first.
+    std::vector<std::string> live_media_track_names;
+    for (const auto& track : tracks) live_media_track_names.push_back(track.track_name);
+    std::vector<openmoq::publisher::TrackDescription> timeline_tracks;
+    if (msf_timeline_) {
+        timeline_tracks = openmoq::publisher::live_timeline_catalog_tracks(
+            live_media_track_names, msf_timeline_per_track_, static_cast<std::uint32_t>(tracks.size()) + 1);
+    }
+    std::vector<std::string> published_track_names = live_media_track_names;
+    for (const auto& timeline : timeline_tracks) published_track_names.push_back(timeline.track_name);
     try {
         live_catalog = prepare_live_catalog(tracks, init_segment, media_packaging_, locmaf_encoders, loc_encoders,
-                                            video_alt_group_, msf_version_);
+                                            video_alt_group_, msf_version_, timeline_tracks);
     } catch (const std::runtime_error& error) {
         return TransportStatus::failure(std::string("live catalog build failed: ") + error.what());
     }
@@ -10406,8 +10419,8 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
     std::map<std::string, std::uint64_t> alias_by_track;
     std::uint64_t next_alias = 0;
     alias_by_track.emplace("catalog", next_alias++);
-    for (const auto& track : tracks) {
-        alias_by_track.emplace(track.track_name, next_alias++);
+    for (const auto& track_name : published_track_names) {
+        alias_by_track.emplace(track_name, next_alias++);
     }
     catalog_track_alias_ = alias_by_track.at("catalog");
     catalog_track_alias_known_ = true;
@@ -10431,28 +10444,28 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
     // request streams instead, see the forward-mode loop below.
     if (!uses_request_streams(draft_version)) {
         std::uint64_t pub_req_id = 2;
-        for (const auto& track : tracks) {
-            const auto track_auth = action_authorization(draft_version, cat4moq::Action::kPublish, track.track_name);
+        for (const auto& published_name : published_track_names) {
+            const auto track_auth = action_authorization(draft_version, cat4moq::Action::kPublish, published_name);
             const TrackMessage track_msg{
                 .draft = draft_version,
-                .track_name = track.track_name,
+                .track_name = published_name,
                 .track_namespace = track_namespace_,
                 .request_id = pub_req_id,
-                .track_alias = alias_by_track.at(track.track_name),
+                .track_alias = alias_by_track.at(published_name),
                 .largest_group_id = 0,
                 .largest_object_id = 0,
                 .content_exists = true,
                 .authorization_token = track_auth.token,
                 .dpop_proof = track_auth.proof,
-                .track_properties = track_properties_.signalled(track.track_name),
+                .track_properties = track_properties_.signalled(published_name),
             };
             status = transport_.write_stream(control_stream_id_, encode_track_message(track_msg), false);
             if (!status.ok) {
                 return status;
             }
-            std::cerr << "[moqt-session] live: PUBLISH track=" << track.track_name
+            std::cerr << "[moqt-session] live: PUBLISH track=" << published_name
                       << " request_id=" << pub_req_id << '\n';
-            publish_request_id_to_track.emplace(pub_req_id, track.track_name);
+            publish_request_id_to_track.emplace(pub_req_id, published_name);
             pub_req_id += 2;
         }
     }
@@ -10923,6 +10936,31 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
                                   : teardown_status;
     };
 
+    // Growing media timeline (MSF 7.3): fed with each media Object once it is
+    // published, so a record never lists an Object a subscriber was not sent.
+    std::optional<openmoq::publisher::LiveTimelineFeeder> timeline_feeder;
+    if (!timeline_tracks.empty()) {
+        openmoq::publisher::LiveTimelineOptions timeline_options;
+        timeline_options.per_track = msf_timeline_per_track_;
+        timeline_options.msf_version = msf_version_;
+        timeline_options.initial_group_id = static_cast<std::size_t>(live_resume_group_floor_);
+        timeline_feeder.emplace(live_media_track_names, timeline_options);
+    }
+    std::deque<openmoq::publisher::MediaFragment> timeline_fragments;
+    bool timeline_flushed = false;
+    const auto queue_timeline_objects = [&](std::vector<openmoq::publisher::LiveObject> objects) {
+        for (auto& object : objects) {
+            openmoq::publisher::MediaFragment fragment;
+            fragment.group_id = object.group_id;
+            fragment.object_id = object.object_id;
+            fragment.track_name = object.track_name;
+            fragment.start_time_us = object.media_time_us;
+            fragment.duration_us = object.media_duration_us;
+            fragment.payload.owned_bytes = std::move(object.payload);
+            timeline_fragments.push_back(std::move(fragment));
+        }
+    };
+
     auto drain_queue = [&]() -> TransportStatus {
         // Send all available fragments. The queue is bounded by stdin_thread's
         // trim logic (keeps at most the latest 2 groups), so we never burst
@@ -10936,12 +10974,37 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
                 return event_status;
             }
             openmoq::publisher::MediaFragment fragment;
-            {
-                std::lock_guard<std::mutex> lock(queue->mutex);
-                if (!queue->error.empty()) return TransportStatus::failure(queue->error);
-                if (queue->fragments.empty()) break;
-                fragment = std::move(queue->fragments.front());
-                queue->fragments.pop_front();
+            bool is_timeline_fragment = false;
+            if (!timeline_fragments.empty()) {
+                fragment = std::move(timeline_fragments.front());
+                timeline_fragments.pop_front();
+                is_timeline_fragment = true;
+            } else {
+                bool at_end = false;
+                {
+                    std::lock_guard<std::mutex> lock(queue->mutex);
+                    if (!queue->error.empty()) return TransportStatus::failure(queue->error);
+                    if (queue->fragments.empty()) {
+                        at_end = queue->eof;
+                    } else {
+                        fragment = std::move(queue->fragments.front());
+                        queue->fragments.pop_front();
+                    }
+                }
+                if (fragment.track_name.empty()) {
+                    // Nothing queued: release records for a stopped track, or all of
+                    // them at the end of the input, then drain what that produced.
+                    if (timeline_feeder) {
+                        if (at_end && !timeline_flushed) {
+                            timeline_flushed = true;
+                            queue_timeline_objects(timeline_feeder->flush());
+                        } else if (!at_end) {
+                            queue_timeline_objects(timeline_feeder->flush_idle());
+                        }
+                    }
+                    if (timeline_fragments.empty()) break;
+                    continue;
+                }
             }
 
             note_largest_live_object(largest_object_by_track,
@@ -11043,6 +11106,17 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
                                     static_cast<std::uint64_t>(fragment.group_id),
                                     static_cast<std::uint64_t>(fragment.object_id),
                                     fragment.payload.owned_bytes.size());
+            if (timeline_feeder && !is_timeline_fragment) {
+                openmoq::publisher::LiveObject observed;
+                observed.track_name = fragment.track_name;
+                observed.group_id = fragment.group_id;
+                observed.object_id = fragment.object_id;
+                observed.media_time_us = fragment.start_time_us;
+                observed.media_duration_us = fragment.duration_us;
+                observed.earliest_presentation_time_us = fragment.earliest_presentation_time_us;
+                timeline_feeder->observe(observed);
+                queue_timeline_objects(timeline_feeder->take_ready());
+            }
             std::cerr << "[moqt-session] live: sent track=" << fragment.track_name
                       << " group=" << fragment.group_id
                       << " obj=" << fragment.object_id
@@ -11138,8 +11212,8 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
 
     auto publish_live_tracks_for_subscribe_tracks = [&](std::uint64_t subscribe_tracks_request_id) -> TransportStatus {
         std::vector<std::string> live_track_names = {"catalog"};
-        for (const auto& track : tracks) {
-            live_track_names.push_back(track.track_name);
+        for (const auto& published_name : published_track_names) {
+            live_track_names.push_back(published_name);
         }
         return publish_live_tracks(live_track_names, subscribe_tracks_request_id);
     };
@@ -11721,8 +11795,8 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
                                                               catalog_stream_count);
                     };
                 }
-                for (const auto& track : tracks) {
-                    subscribed_tracks.insert(track.track_name);
+                for (const auto& published_name : published_track_names) {
+                    subscribed_tracks.insert(published_name);
                     ++new_subs;
                 }
             }
@@ -11962,11 +12036,7 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
         // Missing acknowledgements remain tolerated only for unauthenticated
         // legacy forward-mode use. Explicit rejection always stops publication.
         if (uses_request_streams(draft_version)) {
-            std::vector<std::string> media_track_names;
-            for (const auto& track : tracks) {
-                media_track_names.push_back(track.track_name);
-            }
-            const TransportStatus preannounce_status = publish_live_tracks(media_track_names);
+            const TransportStatus preannounce_status = publish_live_tracks(published_track_names);
             if (!preannounce_status.ok) {
                 if (authorization_.configured() || preannounce_status.failure_kind == FailureKind::kEndpointPermanent ||
                     preannounce_status.message != "timed out waiting for stream data") {

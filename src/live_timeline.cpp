@@ -32,6 +32,31 @@ LiveTimelineOptions with_defaults(LiveTimelineOptions options) {
 
 }  // namespace
 
+std::vector<TrackDescription> live_timeline_catalog_tracks(const std::vector<std::string>& media_track_names,
+                                                           bool per_track, std::uint32_t first_track_id) {
+    std::vector<TrackDescription> result;
+    if (media_track_names.empty()) {
+        return result;
+    }
+    const bool split = per_track && media_track_names.size() > 1;
+    const auto names = msf_timeline_track_names(media_track_names, per_track);
+    for (std::size_t index = 0; index < names.size(); ++index) {
+        result.push_back(TrackDescription{
+            .track_id = first_track_id++,
+            .handler_type = "meta",
+            .codec = {},
+            .sample_entry_type = "mediatimeline",
+            .track_name = names[index],
+            .packaging = "mediatimeline",
+            .event_type = {},
+            .mime_type = "application/json",
+            .depends = split ? std::vector<std::string>{media_track_names[index]} : media_track_names,
+            .protection = std::nullopt,
+        });
+    }
+    return result;
+}
+
 LiveTimelineFeeder::LiveTimelineFeeder(const std::vector<std::string>& media_track_names, LiveTimelineOptions options)
     : options_(with_defaults(std::move(options))) {
     for (const auto& name : media_track_names) {
