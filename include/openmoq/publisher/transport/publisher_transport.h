@@ -73,6 +73,10 @@ struct EndpointConfig {
     // the picoquic default of 30 s and a 5 s keepalive on raw QUIC. A very small
     // value fails every handshake: the CLI accepts 1000 ms and up.
     std::uint32_t idle_timeout_ms = 0;
+    // The congestion controller, by its picoquic name: newreno, cubic, dcubic,
+    // fast, bbr, bbr1, prague or c4. connect() fails on a name that picoquic
+    // does not have. Empty keeps the picoquic default, newreno.
+    std::string congestion_control;
 };
 
 struct TlsConfig {

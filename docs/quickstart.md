@@ -272,10 +272,16 @@ explicit path.
 milliseconds. picoquic also uses it as the handshake timeout and derives the
 keepalive from it (half the value), so a lower value notices a vanished relay
 sooner but fails slow handshakes. Without it picoquic's 30 s default and a 5 s
-raw QUIC keepalive apply. `--cert` and `--key` are accepted and stored in the TLS
-configuration, but the CLI does not use them yet: there is no client-certificate
-authentication. Server verification uses `--ca`, `--insecure`, and `--sni` as
-described in [relay-interop.md](relay-interop.md).
+raw QUIC keepalive apply.
+
+`--cc-algo <name>` chooses the QUIC congestion controller: `newreno`, `cubic`,
+`dcubic`, `fast`, `bbr`, `bbr1`, `prague` or `c4`. Without it the connection uses
+picoquic's library default, `newreno`. The libmoq backend does not support it.
+
+`--cert` and `--key` are accepted and stored in the TLS configuration, but the CLI
+does not use them yet: there is no client-certificate authentication. Server
+verification uses `--ca`, `--insecure`, and `--sni` as described in
+[relay-interop.md](relay-interop.md).
 
 An `--endpoint` scheme does not choose the transport. `https://host:port/path`
 only supplies the path, so pass `--transport webtransport` to publish over

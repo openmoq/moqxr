@@ -411,6 +411,10 @@ transport::TransportStatus Publisher::publish(const PreparedPublish& prepared,
             return transport::TransportStatus::failure(
                 "--quic-idle-timeout is not supported by the libmoq publishing backend");
         }
+        if (!endpoint.congestion_control.empty()) {
+            return transport::TransportStatus::failure(
+                "--cc-algo is not supported by the libmoq publishing backend");
+        }
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             stop_requested_ = false;
