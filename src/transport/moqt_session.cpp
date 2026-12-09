@@ -9465,6 +9465,11 @@ TransportStatus MoqtSession::publish_live(const LiveIngestOptions& ingest,
                 timeline_feeder->observe(observed);
                 queue_timeline_objects(timeline_feeder->take_ready());
             }
+            if (is_timeline_fragment) {
+                std::cerr << "[moqt-session] published timeline track=" << fragment.track_name
+                          << " group=" << fragment.group_id << " obj=" << fragment.object_id
+                          << " bytes=" << fragment.payload.owned_bytes.size() << std::endl;
+            }
             if (publish_stats_.objects_published % 100 == 1) {
                 std::cerr << "[moqt-session] published track=" << fragment.track_name
                           << " group=" << fragment.group_id << " obj=" << fragment.object_id
