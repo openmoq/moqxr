@@ -107,6 +107,9 @@ struct CliOptions {
     // --video-alt-group <N>; see PublisherConfig::video_alt_group. Live stdin
     // only.
     std::optional<std::uint32_t> video_alt_group;
+    // --audio-group-frames <N>; see PublisherConfig::audio_group_frames.
+    // --packaging loc only.
+    std::uint32_t audio_group_frames = 1;
     // --publisher-priority audio=N,video=N,catalog=N,other=N; see
     // PublisherConfig::publisher_priorities.
     std::optional<PublisherPriorities> publisher_priorities;

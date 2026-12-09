@@ -780,6 +780,34 @@ int main() {
     ok &= expect(build_usage("prog").find("[--video-alt-group <N>]") != std::string::npos,
                  "expected usage to list --video-alt-group");
 
+    // --audio-group-frames (LOC only).
+    {
+        const CliOptions options = parse({"openmoq-publisher", "--input", "sample.mp4", "--packaging", "loc"});
+        ok &= expect(options.audio_group_frames == 1u, "expected one audio frame per group by default");
+    }
+    for (const auto& [value, expected] : {std::pair{"1", 1u}, std::pair{"5", 5u}, std::pair{"1000", 1000u}}) {
+        const CliOptions options = parse({"openmoq-publisher", "--input", "-", "--endpoint", "localhost:4443",
+                                          "--packaging", "loc", "--audio-group-frames", value});
+        ok &= expect(options.audio_group_frames == expected, std::string("expected --audio-group-frames ") + value);
+    }
+    for (const std::string value : {"", "0", "-1", "+5", " 5", "5x", "1.5", "1001", "4294967296"}) {
+        ok &= parse_throws({"openmoq-publisher", "--input", "-", "--endpoint", "localhost:4443", "--packaging", "loc",
+                            "--audio-group-frames", value},
+                           "--audio-group-frames must be an integer from 1 to 1000",
+                           "expected --audio-group-frames \"" + value + "\" to be rejected");
+    }
+    for (const std::string packaging : {"cmaf", "locmaf"}) {
+        ok &= parse_throws({"openmoq-publisher", "--input", "-", "--endpoint", "localhost:4443", "--packaging", packaging,
+                            "--audio-group-frames", "5"},
+                           "--audio-group-frames requires --packaging loc",
+                           "expected --audio-group-frames to be rejected with " + packaging);
+    }
+    ok &= expect(parse({"openmoq-publisher", "--input", "-", "--endpoint", "localhost:4443",
+                        "--audio-group-frames", "1"}).audio_group_frames == 1u,
+                 "expected --audio-group-frames 1 to be accepted with CMAF, since it is the default");
+    ok &= expect(build_usage("prog").find("[--audio-group-frames <N>]") != std::string::npos,
+                 "expected usage to list --audio-group-frames");
+
     {
         const CliOptions options = parse({"openmoq-publisher", "--input", "-"});
         ok &= expect(options.input_source.kind == openmoq::publisher::InputSourceKind::kStdin,

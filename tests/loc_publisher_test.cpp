@@ -4,6 +4,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 using namespace openmoq::publisher;
@@ -245,6 +247,107 @@ int main() {
         rejected = false;
         try { Publisher invalid(config); } catch (const std::runtime_error&) { rejected = true; }
         check(rejected, "LOC incompatible delivery accepted");
+        {
+            // audio_group_frames: N audio frames per group, object IDs 0..N-1,
+            // the last object of a full group marked as ending it, and the
+            // codec configuration and codec string on every object.
+            PublisherConfig grouped = config;
+            grouped.live_stream_per_object = false;
+            std::istringstream audio_input(fixture("locmaf-audio.mp4"));
+            const auto audio_parsed = parse_mp4_stream(audio_input, "audio");
+            const auto audio_track = std::find_if(audio_parsed.tracks.begin(), audio_parsed.tracks.end(),
+                [](const auto& item) { return item.handler_type == "soun"; });
+            check(audio_track != audio_parsed.tracks.end(), "missing audio track");
+            const auto audio_samples = read_encoded_samples(audio_parsed);
+            check(audio_samples.size() == 48, "audio fixture has 48 frames");
+            for (const std::uint32_t frames : {1U, 5U, 50U}) {
+                LocTrackEncoder encoder(*audio_track, frames);
+                std::size_t index = 0;
+                for (const auto& sample : audio_samples) {
+                    const auto out = encoder.encode(std::span<const EncodedSample>(&sample, 1));
+                    check(out.size() == 1, "one object per audio frame");
+                    const auto& fragment = out.front();
+                    check(fragment.group_id == index / frames && fragment.object_id == index % frames,
+                          "audio frames fill groups in order");
+                    check(fragment.ends_group == (index % frames + 1 == frames),
+                          "only the frame that fills a group ends it");
+                    ++index;
+                }
+
+                grouped.audio_group_frames = frames;
+                std::istringstream input(fixture("locmaf-audio.mp4"));
+                const auto prepared = Publisher(grouped).prepare_stream(input, "locmaf-audio.mp4");
+                std::size_t media = 0;
+                for (const auto& object : prepared.plan.objects) {
+                    if (object.kind != CmsfObjectKind::kMedia) continue;
+                    check(object.group_id == media / frames && object.object_id == media % frames,
+                          "batch LOC audio groups hold audio_group_frames frames");
+                    check(property(object, 15) && property(object, 17), "every grouped audio object carries config and codec");
+                    ++media;
+                }
+                check(media == 48, "batch LOC keeps every audio frame");
+
+                const auto dir = std::filesystem::temp_directory_path() /
+                                 ("openmoq-loc-audio-group-" + std::to_string(frames));
+                std::filesystem::remove_all(dir);
+                Publisher(grouped).emit_objects(prepared, dir);
+                const std::regex name(R"((.+)_g([0-9]+)_o([0-9]+)_media\.loc)");
+                std::map<std::uint64_t, std::uint64_t> objects_per_group;
+                for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+                    std::smatch match;
+                    const auto filename = entry.path().filename().string();
+                    if (!std::regex_match(filename, match, name)) continue;
+                    const auto group = std::stoull(match[2].str());
+                    const auto object = std::stoull(match[3].str());
+                    check(object < frames, "emitted object ID stays within the group size");
+                    check(std::filesystem::exists(dir / (match[1].str() + "_g" + match[2].str() + "_o" +
+                                                         match[3].str() + "_properties.json")),
+                          "emitted object has its properties file");
+                    ++objects_per_group[group];
+                }
+                const std::size_t expected_groups = (48 + frames - 1) / frames;
+                check(objects_per_group.size() == expected_groups, "emitted group count");
+                for (const auto& [group, count] : objects_per_group) {
+                    const std::size_t expected = group + 1 < expected_groups ? frames : 48 - group * frames;
+                    check(group < expected_groups && count == expected, "emitted objects per group");
+                }
+                std::filesystem::remove_all(dir);
+            }
+
+            // Video groups still start at each independent frame and are never
+            // marked as ended, whatever audio_group_frames says.
+            std::istringstream video_input2(fixture("locmaf-publisher.mp4"));
+            grouped.audio_group_frames = 5;
+            const auto av = Publisher(grouped).prepare_stream(video_input2, "locmaf-publisher.mp4");
+            std::size_t video_objects = 0;
+            for (const auto& object : av.plan.objects) {
+                if (object.kind != CmsfObjectKind::kMedia || !property(object, 13)) continue;
+                check(object.group_id == video_objects / 2 && object.object_id == video_objects % 2,
+                      "audio_group_frames leaves video GOP grouping alone");
+                ++video_objects;
+            }
+            check(video_objects >= 2, "video objects published");
+
+            for (const std::uint32_t invalid : {0U, kMaxAudioGroupFrames + 1}) {
+                grouped.audio_group_frames = invalid;
+                rejected = false;
+                try { Publisher invalid_publisher(grouped); } catch (const std::runtime_error&) { rejected = true; }
+                check(rejected, "out-of-range audio_group_frames accepted");
+                rejected = false;
+                try { LocTrackEncoder invalid_encoder(*audio_track, invalid); } catch (const std::runtime_error&) { rejected = true; }
+                check(rejected, "LOC encoder accepted out-of-range audio group size");
+            }
+            for (const auto packaging : {MediaPackaging::kCmaf, MediaPackaging::kLocmaf}) {
+                PublisherConfig other;
+                other.media_packaging = packaging;
+                other.audio_group_frames = 5;
+                rejected = false;
+                try { Publisher invalid_publisher(other); } catch (const std::runtime_error&) { rejected = true; }
+                check(rejected, "audio_group_frames accepted outside LOC");
+                other.audio_group_frames = 1;
+                Publisher default_publisher(other);
+            }
+        }
         std::cout << "LOC publisher tests passed\n";
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

@@ -44,6 +44,11 @@ struct DrmSystemConfig {
     std::optional<std::string> robustness;
 };
 
+// Upper bound for PublisherConfig::audio_group_frames. A group is the unit a
+// subscriber joins at and a relay caches, so it is kept short of the length a
+// video GOP usually has.
+inline constexpr std::uint32_t kMaxAudioGroupFrames = 1000;
+
 struct PublisherConfig {
     DraftVersion draft_version = DraftVersion::kDraft22;
     std::string track_namespace = "media";
@@ -143,6 +148,18 @@ struct PublisherConfig {
     MediaPackaging media_packaging = MediaPackaging::kCmaf;
     // Catalog draft (MSF-01 version "1" or MSF-02 version "draft-02").
     MsfVersion msf_version = MsfVersion::k02;
+    // LOC only (media_packaging == kLoc): how many audio frames each audio
+    // group holds, 1 to kMaxAudioGroupFrames. Objects of different groups
+    // never share a subgroup stream, so one frame per group, the default,
+    // opens a stream per frame (about 47 a second for 48 kHz AAC). A larger
+    // value opens fewer streams, but a subscriber that joins mid-group waits
+    // for the next group. Each frame is written when it arrives; on the batch,
+    // live stdin and SRT paths the frame that fills a group also ends its
+    // stream, while publish_live_objects() (LL-DASH) ends it when the next
+    // group starts. Video groups are not
+    // affected: they still start at each independent frame. CMAF and LOCMAF
+    // refuse a value other than 1. CLI: --audio-group-frames.
+    std::uint32_t audio_group_frames = 1;
 };
 
 // Milliseconds since the Unix epoch, read from the system clock, for use as

@@ -62,7 +62,8 @@ namespace openmoq::publisher::transport::live_srt_internal {
 
 std::vector<openmoq::publisher::MediaFragment> encode_loc_fragments_for_testing(
     std::span<const openmoq::publisher::MediaFragment> fragments,
-    const std::vector<openmoq::publisher::TrackDescription>& tracks);
+    const std::vector<openmoq::publisher::TrackDescription>& tracks,
+    std::uint32_t audio_group_frames = 1);
 
 std::string no_srt_tracks_message(MediaPackaging packaging);
 
@@ -74,7 +75,8 @@ TransportStatus exercise_live_srt_publish_flow_for_testing(
     std::uint64_t initial_object_timeout_ms,
     std::uint8_t initial_subscriber_priority,
     const NowFunction& now_function,
-    const std::function<void()>& after_queue_admission = {});
+    const std::function<void()>& after_queue_admission = {},
+    bool final_in_subgroup = false);
 
 }  // namespace openmoq::publisher::transport::live_srt_internal
 
@@ -2022,6 +2024,93 @@ bool test_live_stdin_catalog_framerate_from_fragments(const EndpointConfig& endp
             return entry.first != 0 && !entry.second.empty() && entry.second.front() == 0;
         });
         ok &= expect(media_from_group_0, label + "the fragments read ahead are still published, from group 0");
+    }
+    return ok;
+}
+
+// The SRT live path ends a subgroup with the object that fills it when the
+// fragment says so (a LOC audio group of --audio-group-frames frames), and
+// otherwise leaves the stream open for the next object.
+bool test_live_srt_object_ends_subgroup() {
+    bool ok = true;
+    for (const bool final_in_subgroup : {false, true}) {
+        MockTransport transport;
+        transport.state_ = ConnectionState::kConnected;
+        const TransportStatus status =
+            openmoq::publisher::transport::live_srt_internal::exercise_live_srt_publish_flow_for_testing(
+                transport, DraftVersion::kDraft18, nullptr, false, 1000, 128, std::chrono::steady_clock::now, {},
+                final_in_subgroup);
+        ok &= expect(status.ok, "SRT flow publishes its object: " + status.message);
+        const auto object_write = std::find_if(
+            transport.object_write_attempts.begin(), transport.object_write_attempts.end(),
+            [](const MockTransport::ObjectWriteEvent& event) { return !event.bytes.empty() && event.bytes.back() == 'X'; });
+        ok &= expect(object_write != transport.object_write_attempts.end() && object_write->fin == final_in_subgroup,
+                     final_in_subgroup ? "an SRT object that ends its group carries the FIN"
+                                       : "an SRT object that does not end its group leaves the stream open");
+    }
+    return ok;
+}
+
+// --audio-group-frames on live stdin LOC: each audio group holds N frames,
+// one subgroup stream per group, and a full group's stream ends with the
+// write of the frame that fills it rather than with an empty FIN written when
+// the next group starts. locmaf-audio.mp4 has 48 AAC frames, so N=50 leaves
+// one partial group, which ends at end of input.
+bool test_live_stdin_loc_audio_group_frames(const EndpointConfig& endpoint, const TlsConfig& tls) {
+    constexpr DraftVersion draft = DraftVersion::kDraft18;
+    constexpr std::size_t kFrames = 48;
+    bool ok = true;
+    for (const std::uint32_t frames : {1U, 5U, 50U}) {
+        const std::string label = "audio_group_frames=" + std::to_string(frames) + ": ";
+        MockTransport transport;
+        transport.reads[3].push_back(encode_draft18_setup_response());
+        transport.reads[0].push_back(encode_publish_namespace_ok_message(draft, 0));
+        transport.reads[4].push_back(encode_publish_namespace_ok_message(draft, 2));
+        MoqtSession session(transport, "interop", true, false, false, std::chrono::seconds(1));
+        session.set_media_packaging(MediaPackaging::kLoc);
+        session.set_audio_group_frames(frames);
+        ok &= expect(session.connect(endpoint, tls).ok, label + "session connects");
+        std::ifstream input(std::filesystem::path(__FILE__).parent_path() / "fixtures/locmaf-audio.mp4",
+                            std::ios::binary);
+        const auto status = session.publish_live(input, draft, true);
+        ok &= expect(status.ok, label + "live publish succeeds: " + status.message);
+
+        std::map<std::uint64_t, std::vector<const MockTransport::WriteEvent*>> by_stream;
+        std::vector<std::uint64_t> order;
+        std::set<std::uint64_t> media_streams;
+        for (const auto& write : transport.writes) {
+            if (!media_streams.contains(write.stream_id)) {
+                if (!is_data_stream_write(write)) continue;
+                media_streams.insert(write.stream_id);
+                order.push_back(write.stream_id);
+            }
+            by_stream[write.stream_id].push_back(&write);
+        }
+        const auto groups = data_stream_groups(transport, draft);
+        std::vector<std::uint64_t> group_ids;
+        for (const auto& [alias, ids] : groups) group_ids.insert(group_ids.end(), ids.begin(), ids.end());
+        const std::size_t expected_groups = (kFrames + frames - 1) / frames;
+        ok &= expect(order.size() == expected_groups && group_ids.size() == expected_groups,
+                     label + "one stream per group, " + std::to_string(expected_groups) + " groups (saw " +
+                         std::to_string(order.size()) + ")");
+        for (std::size_t index = 0; index < group_ids.size(); ++index) {
+            ok &= expect(group_ids[index] == index, label + "group IDs count up from 0");
+        }
+        for (std::size_t index = 0; index < order.size(); ++index) {
+            const auto& writes = by_stream[order[index]];
+            const std::size_t objects = std::count_if(writes.begin(), writes.end(),
+                                                      [](const auto* write) { return !write->bytes.empty(); });
+            const bool full = (index + 1) * frames <= kFrames;
+            const std::size_t expected_objects = full ? frames : kFrames - index * frames;
+            ok &= expect(objects == expected_objects, label + "stream " + std::to_string(index) + " carries " +
+                                                          std::to_string(expected_objects) + " frames (saw " +
+                                                          std::to_string(objects) + ")");
+            ok &= expect(!writes.empty() && writes.back()->fin, label + "every group's stream ends with FIN");
+            if (full) {
+                ok &= expect(!writes.empty() && !writes.back()->bytes.empty(),
+                             label + "a full group's FIN rides on the write of its last frame");
+            }
+        }
     }
     return ok;
 }
@@ -14245,6 +14334,8 @@ int main() {
 
     ok &= test_live_stdin_initial_group_id(endpoint, tls);
     ok &= test_live_stdin_catalog_framerate_from_fragments(endpoint, tls);
+    ok &= test_live_stdin_loc_audio_group_frames(endpoint, tls);
+    ok &= test_live_srt_object_ends_subgroup();
     ok &= test_publish_request_stream_stop_sending_ends_subscription(endpoint, tls);
     ok &= test_paused_preannounce(endpoint, tls, source_bytes);
     ok &= test_draft18_resubscribe_after_subscription_ends(endpoint, tls);

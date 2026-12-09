@@ -27,6 +27,12 @@ namespace openmoq::publisher {
 namespace {
 
 void validate_packaging(const PublisherConfig& config) {
+    if (config.audio_group_frames == 0 || config.audio_group_frames > kMaxAudioGroupFrames) {
+        throw std::runtime_error("audio_group_frames must be between 1 and " + std::to_string(kMaxAudioGroupFrames));
+    }
+    if (config.audio_group_frames != 1 && config.media_packaging != MediaPackaging::kLoc) {
+        throw std::runtime_error("audio_group_frames applies to LOC packaging only; CMAF and LOCMAF audio follows the video groups");
+    }
     if (config.publisher_priorities && !is_draft18_or_later(config.draft_version)) {
         throw std::runtime_error("publisher priorities require draft 18 or later");
     }
@@ -728,6 +734,7 @@ transport::TransportStatus Publisher::publish_live(const LiveIngestConfig& inges
         active->session->set_await_subscriber_indefinitely(config_.await_subscriber_indefinitely);
         active->session->set_media_packaging(config_.media_packaging);
         active->session->set_msf_version(config_.msf_version);
+        active->session->set_audio_group_frames(config_.audio_group_frames);
         active->session->set_publisher_priorities(config_.publisher_priorities);
         active->session->set_initial_group_id(config_.initial_group_id);
         active->session->set_video_alt_group(config_.video_alt_group);

@@ -106,6 +106,26 @@ Presentation timestamps retain their source timescale, including B-frame
 reordering; transmission follows decode order. Every object repeats codec
 configuration so a retained group can initialize its decoder.
 
+Each group is sent on its own stream, so one audio frame per group opens a
+stream for every frame: about 47 a second for 48 kHz AAC and 50 for 20 ms
+Opus. `--audio-group-frames <N>` (1 to 1000, default 1) puts N audio frames in
+each group instead, with object IDs 0 to N-1:
+
+```bash
+# About 100 ms of AAC (5 x 1024 samples at 48 kHz) per audio group.
+./build/openmoq-publisher --input - --packaging loc --audio-group-frames 5 \
+  --endpoint moqt://relay.example.com:443/moq
+```
+
+Each frame is still written as soon as it is read, and a group's stream ends
+with the frame that fills it, so grouping adds no delay on the live stdin and
+SRT paths. On the LL-DASH path a full group's stream instead ends when the next
+group starts. A subscriber that joins mid-group starts at the next group, so
+larger groups trade fewer streams for a longer audio join wait (up to N
+frames). Video groups are unchanged. The option applies to LOC only; CMAF and
+LOCMAF audio already shares the video groups, and `--packaging cmaf` or
+`locmaf` refuses a value other than 1.
+
 Supported clear codecs, each with the Codec String taken from the catalog and
 a decoder configuration carried as Video Config or Audio Config:
 

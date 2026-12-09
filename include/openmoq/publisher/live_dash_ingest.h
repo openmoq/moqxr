@@ -75,6 +75,11 @@ struct LiveDashIngestConfig {
     // numbers (media and catalog), so a restarted publisher can start above
     // the groups it used before. See PublisherConfig::initial_group_id.
     std::uint64_t initial_group_id = 0;
+    // See PublisherConfig::audio_group_frames (LOC only). On this path a
+    // group's last object does not end its stream; the stream ends when the
+    // next group starts, as it does for every other publish_live_objects()
+    // source.
+    std::uint32_t audio_group_frames = 1;
 };
 
 class LiveDashIngestSession {
@@ -83,7 +88,8 @@ public:
     explicit LiveDashIngestSession(std::size_t queue_depth = 128,
                                    MediaPackaging packaging = MediaPackaging::kCmaf,
                                    std::uint64_t initial_group_id = 0,
-                                   MsfVersion msf_version = MsfVersion::k02);
+                                   MsfVersion msf_version = MsfVersion::k02,
+                                   std::uint32_t audio_group_frames = 1);
 
     void ingest(std::string path, std::span<const std::uint8_t> bytes);
     void close();
@@ -135,6 +141,7 @@ private:
 
     MediaPackaging media_packaging_ = MediaPackaging::kCmaf;
     MsfVersion msf_version_ = MsfVersion::k02;
+    std::uint32_t audio_group_frames_ = 1;
     std::uint64_t initial_group_id_ = 0;
     std::map<std::string, std::unique_ptr<LocmafEncoder>> locmaf_encoders_;
     std::map<std::string, std::shared_ptr<LocTrackEncoder>> loc_encoders_;
