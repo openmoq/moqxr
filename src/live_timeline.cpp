@@ -1,0 +1,185 @@
+#include "openmoq/publisher/live_timeline.h"
+
+#include <algorithm>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <utility>
+
+namespace openmoq::publisher {
+namespace {
+
+std::uint64_t media_time_ms(const LiveObject& object, MsfVersion version) {
+    return version == MsfVersion::k02 ? object.media_time_us / 1000 : (object.media_time_us + 500) / 1000;
+}
+
+LiveTimelineOptions with_defaults(LiveTimelineOptions options) {
+    if (!options.wallclock_ms) {
+        options.wallclock_ms = []() -> std::uint64_t {
+            return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                  std::chrono::system_clock::now().time_since_epoch())
+                                                  .count());
+        };
+    }
+    if (!options.now) {
+        options.now = []() { return std::chrono::steady_clock::now(); };
+    }
+    return options;
+}
+
+}  // namespace
+
+LiveTimelineFeeder::LiveTimelineFeeder(const std::vector<std::string>& media_track_names, LiveTimelineOptions options)
+    : options_(with_defaults(std::move(options))) {
+    for (const auto& name : media_track_names) {
+        if (name != "catalog") {
+            media_track_names_.push_back(name);
+        }
+    }
+    TimelineOptions builder_options;
+    builder_options.window_ms = options_.window_ms;
+    if (options_.per_track && media_track_names_.size() > 1) {
+        for (const auto& name : media_track_names_) {
+            timeline_track_names_.push_back(msf_timeline_track_name(name));
+        }
+    } else {
+        timeline_track_names_.push_back(msf_timeline_track_name());
+    }
+    for (const auto& name : timeline_track_names_) {
+        builders_.try_emplace(name, builder_options);
+    }
+}
+
+void LiveTimelineFeeder::observe(const LiveObject& object) {
+    if (object.adds_track || object.ends_track || object.ends_broadcast ||
+        std::find(media_track_names_.begin(), media_track_names_.end(), object.track_name) ==
+            media_track_names_.end()) {
+        return;
+    }
+    const std::string& timeline_track = timeline_track_names_.size() > 1
+                                            ? *(timeline_track_names_.begin() +
+                                                (std::find(media_track_names_.begin(), media_track_names_.end(),
+                                                           object.track_name) -
+                                                 media_track_names_.begin()))
+                                            : timeline_track_names_.front();
+    builders_.at(timeline_track)
+        .add_record(media_time_ms(object, options_.msf_version), object.group_id, object.object_id,
+                    options_.wallclock_ms(), 0);
+}
+
+std::vector<LiveObject> LiveTimelineFeeder::convert(const std::string& track,
+                                                    std::vector<TimelineObject> objects) const {
+    std::vector<LiveObject> out;
+    for (auto& timeline_object : objects) {
+        LiveObject object;
+        object.track_name = track;
+        object.group_id = timeline_object.group_id;
+        object.object_id = timeline_object.object_id;
+        object.media_time_us = timeline_object.media_time_us;
+        object.payload.assign(timeline_object.payload.begin(), timeline_object.payload.end());
+        out.push_back(std::move(object));
+    }
+    return out;
+}
+
+std::vector<LiveObject> LiveTimelineFeeder::take_ready() {
+    std::vector<LiveObject> out;
+    for (auto& [track, builder] : builders_) {
+        for (auto& object : convert(track, builder.take_ready())) {
+            out.push_back(std::move(object));
+        }
+    }
+    return out;
+}
+
+std::vector<LiveObject> LiveTimelineFeeder::flush() {
+    std::vector<LiveObject> out;
+    for (auto& [track, builder] : builders_) {
+        for (auto& object : convert(track, builder.finish())) {
+            out.push_back(std::move(object));
+        }
+    }
+    return out;
+}
+
+namespace {
+
+struct DecoratorState {
+    DecoratorState(LiveObjectSource inner_source, LiveTimelineFeeder timeline_feeder, LiveTimelineOptions opts)
+        : inner(std::move(inner_source)), feeder(std::move(timeline_feeder)), options(with_defaults(std::move(opts))) {
+        last_activity = options.now();
+    }
+
+    std::mutex mutex;
+    LiveObjectSource inner;
+    LiveTimelineFeeder feeder;
+    LiveTimelineOptions options;
+    std::deque<LiveObject> queue;
+    std::chrono::steady_clock::time_point last_activity;
+    bool flushed_at_end = false;
+
+    void enqueue(std::vector<LiveObject> objects) {
+        for (auto& object : objects) {
+            queue.push_back(std::move(object));
+        }
+    }
+
+    std::optional<LiveObject> next() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!queue.empty()) {
+            return pop();
+        }
+        std::optional<LiveObject> object = inner.next_object();
+        if (object) {
+            last_activity = options.now();
+            feeder.observe(*object);
+            enqueue(feeder.take_ready());
+            return object;
+        }
+        const bool inner_done = !inner.is_finished || inner.is_finished();
+        if (inner_done && !flushed_at_end) {
+            flushed_at_end = true;
+            enqueue(feeder.flush());
+        } else if (!inner_done && options.now() - last_activity >= options.tick) {
+            last_activity = options.now();
+            enqueue(feeder.flush());
+        }
+        return queue.empty() ? std::nullopt : std::optional<LiveObject>(pop());
+    }
+
+    LiveObject pop() {
+        LiveObject object = std::move(queue.front());
+        queue.pop_front();
+        return object;
+    }
+};
+
+}  // namespace
+
+LiveObjectSource with_msf_timeline(LiveObjectSource inner, const LiveTimelineOptions& options) {
+    std::vector<std::string> media_track_names;
+    for (const auto& track : inner.tracks) {
+        media_track_names.push_back(track.track_name);
+    }
+    LiveTimelineFeeder feeder(media_track_names, options);
+
+    LiveObjectSource wrapped;
+    wrapped.tracks = inner.tracks;
+    for (const auto& name : feeder.timeline_track_names()) {
+        wrapped.tracks.push_back(LiveTrack{.track_name = name});
+    }
+    wrapped.catalog_mode = inner.catalog_mode;
+    const bool inner_has_finished = static_cast<bool>(inner.is_finished);
+
+    auto state = std::make_shared<DecoratorState>(std::move(inner), std::move(feeder), options);
+    wrapped.next_object = [state]() { return state->next(); };
+    if (inner_has_finished) {
+        wrapped.is_finished = [state]() {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            return state->queue.empty() && state->inner.is_finished();
+        };
+    }
+    return wrapped;
+}
+
+}  // namespace openmoq::publisher
