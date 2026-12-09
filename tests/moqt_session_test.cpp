@@ -20,6 +20,7 @@
 #include <future>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -1752,6 +1753,11 @@ struct SchedulingObjectSpec {
     std::size_t object_id = 0;
     std::uint64_t media_time_us = 0;
     std::uint8_t marker = 0;
+    // A metadata object; with pace_with_media it is a growing-timeline object
+    // paced like media and gated on the plan object at after_object_index.
+    bool metadata = false;
+    bool pace_with_media = false;
+    std::vector<std::size_t> after_object_indices;
 };
 
 PublishPlan make_scheduling_plan(std::vector<SchedulingObjectSpec> specs) {
@@ -1769,12 +1775,14 @@ PublishPlan make_scheduling_plan(std::vector<SchedulingObjectSpec> specs) {
             });
         }
         plan.objects.push_back(CmsfObject{
-            .kind = CmsfObjectKind::kMedia,
+            .kind = spec.metadata ? CmsfObjectKind::kMetadata : CmsfObjectKind::kMedia,
             .track_name = spec.track_name,
             .group_id = spec.group_id,
             .subgroup_id = spec.subgroup_id,
             .object_id = spec.object_id,
             .media_time_us = spec.media_time_us,
+            .pace_with_media = spec.pace_with_media,
+            .after_object_indices = spec.after_object_indices,
             .owned_payload = {spec.marker},
         });
     }
@@ -4936,6 +4944,136 @@ int main() {
         ok &= expect(video_first < audio_last,
                      "expected a due lower-priority video object to be served before the last, "
                      "not-yet-due higher-priority audio object (no head-of-line blocking in paced mode)");
+    }
+
+    {
+        // Growing-timeline objects are paced with the media they describe, never
+        // sent before the media object they list, and plain metadata is unaffected.
+        const auto run_timeline_case = [&](std::uint8_t timeline_priority, bool timeline_paced, bool paced_publish) {
+            MockTransport transport;
+            queue_draft16_scheduling_prefix(transport);
+            transport.reads[0].push_back(encode_subscribe_message(
+                1, kTestTrackNamespace, "video", 1, DraftVersion::kDraft16, 0, 0, 128, 1));
+            transport.reads[0].push_back(encode_subscribe_message(
+                3, kTestTrackNamespace, "timeline", 1, DraftVersion::kDraft16, 0, 0, timeline_priority, 1));
+            std::vector<SchedulingObjectSpec> specs;
+            for (int i = 0; i < 3; ++i) {
+                specs.push_back({.track_name = "video", .group_id = 0, .subgroup_id = 0,
+                                 .object_id = static_cast<std::size_t>(i),
+                                 .media_time_us = static_cast<std::uint64_t>(i * 100000),
+                                 .marker = static_cast<std::uint8_t>('0' + i)});
+            }
+            specs.push_back({.track_name = "timeline", .group_id = 0, .subgroup_id = 0, .object_id = 0,
+                             .media_time_us = 200000, .marker = 'T', .metadata = true,
+                             .pace_with_media = timeline_paced, .after_object_indices = {2}});
+            const PublishPlan plan = make_scheduling_plan(specs);
+            MoqtSession session(transport, std::string(kTestTrackNamespace), false, false, paced_publish);
+            ok &= expect(session.connect(endpoint, tls).ok, "expected timeline session connect to succeed");
+            status = session.publish(plan);
+            ok &= expect(status.ok, "expected timeline publish to succeed");
+            std::vector<std::uint8_t> markers;
+            for (const auto& write : transport.writes) {
+                if (write.stream_id == 0 || write.bytes.empty()) {
+                    continue;
+                }
+                const std::uint8_t marker = write.bytes.back();
+                if ((marker >= '0' && marker <= '2') || marker == 'T') {
+                    markers.push_back(marker);
+                }
+            }
+            return markers;
+        };
+
+        const auto waits = run_timeline_case(128, true, true);
+        ok &= expect(!waits.empty() && waits.back() == 'T' && waits.size() == 4,
+                     "expected a paced timeline object to be sent after the media it describes");
+
+        const auto gated = run_timeline_case(0, true, true);
+        ok &= expect(!gated.empty() && gated.back() == 'T' && gated.size() == 4,
+                     "expected a higher-priority timeline object to wait for its media (not sent on priority alone)");
+
+        const auto plain = run_timeline_case(0, false, true);
+        ok &= expect(!plain.empty() && plain.front() == 'T',
+                     "expected plain metadata (not paced with media) to still be sent immediately");
+
+        {
+            // A shared timeline lists objects of two tracks and waits for both: audio
+            // (priority 0) is sent first, but the timeline must still follow video.
+            MockTransport transport;
+            queue_draft16_scheduling_prefix(transport);
+            transport.reads[0].push_back(encode_subscribe_message(
+                1, kTestTrackNamespace, "video", 1, DraftVersion::kDraft16, 0, 0, 128, 1));
+            transport.reads[0].push_back(encode_subscribe_message(
+                3, kTestTrackNamespace, "audio", 1, DraftVersion::kDraft16, 0, 0, 0, 1));
+            transport.reads[0].push_back(encode_subscribe_message(
+                5, kTestTrackNamespace, "timeline", 1, DraftVersion::kDraft16, 0, 0, 0, 1));
+            std::vector<SchedulingObjectSpec> specs;
+            specs.push_back({.track_name = "video", .group_id = 0, .subgroup_id = 0, .object_id = 0,
+                             .media_time_us = 100000, .marker = 'V'});
+            specs.push_back({.track_name = "audio", .group_id = 0, .subgroup_id = 0, .object_id = 0,
+                             .media_time_us = 100000, .marker = 'A'});
+            specs.push_back({.track_name = "timeline", .group_id = 0, .subgroup_id = 0, .object_id = 0,
+                             .media_time_us = 100000, .marker = 'T', .metadata = true,
+                             .pace_with_media = true, .after_object_indices = {0, 1}});
+            const PublishPlan plan = make_scheduling_plan(specs);
+            MoqtSession session(transport, std::string(kTestTrackNamespace), false, false, true);
+            ok &= expect(session.connect(endpoint, tls).ok, "expected shared timeline session to connect");
+            ok &= expect(session.publish(plan).ok, "expected shared timeline publish to succeed");
+            std::vector<std::uint8_t> markers;
+            for (const auto& write : transport.writes) {
+                if (write.stream_id != 0 && !write.bytes.empty() &&
+                    (write.bytes.back() == 'V' || write.bytes.back() == 'A' || write.bytes.back() == 'T')) {
+                    markers.push_back(write.bytes.back());
+                }
+            }
+            const auto video_at = std::find(markers.begin(), markers.end(), 'V');
+            const auto timeline_at = std::find(markers.begin(), markers.end(), 'T');
+            ok &= expect(video_at != markers.end() && timeline_at != markers.end() && video_at < timeline_at,
+                         "expected a shared timeline to wait for every track it lists, not just the last one");
+        }
+
+        {
+            // A media subscription that is not forwarding (forward=0) never sends its
+            // objects, so a timeline-only reader must not wait for them.
+            MockTransport transport;
+            queue_draft16_scheduling_prefix(transport);
+            transport.reads[0].push_back(encode_subscribe_message(
+                1, kTestTrackNamespace, "video", 0, DraftVersion::kDraft16, 0, 0, 128, 1));
+            transport.reads[0].push_back(encode_subscribe_message(
+                3, kTestTrackNamespace, "timeline", 1, DraftVersion::kDraft16, 0, 0, 0, 1));
+            std::vector<SchedulingObjectSpec> specs;
+            for (int i = 0; i < 3; ++i) {
+                specs.push_back({.track_name = "video", .group_id = 0, .subgroup_id = 0,
+                                 .object_id = static_cast<std::size_t>(i),
+                                 .media_time_us = static_cast<std::uint64_t>(i * 100000),
+                                 .marker = static_cast<std::uint8_t>('0' + i)});
+            }
+            specs.push_back({.track_name = "timeline", .group_id = 0, .subgroup_id = 0, .object_id = 0,
+                             .media_time_us = 200000, .marker = 'T', .metadata = true,
+                             .pace_with_media = true, .after_object_indices = {2}});
+            const PublishPlan plan = make_scheduling_plan(specs);
+            // The non-forwarding subscription never completes, so end the session
+            // (as a closing peer would) once the timeline object has been written.
+            transport.on_read = [](MockTransport& mock, std::uint64_t) {
+                for (const auto& write : mock.writes) {
+                    if (write.stream_id != 0 && !write.bytes.empty() && write.bytes.back() == 'T') {
+                        mock.missing_read_error = "peer closed";
+                    }
+                }
+            };
+            MoqtSession session(transport, std::string(kTestTrackNamespace), false, false, true,
+                                false, std::chrono::seconds(3));
+            ok &= expect(session.connect(endpoint, tls).ok, "expected non-forwarding media session to connect");
+            static_cast<void>(session.publish(plan));
+            bool timeline_sent = false;
+            for (const auto& write : transport.writes) {
+                if (write.stream_id != 0 && !write.bytes.empty() && write.bytes.back() == 'T') {
+                    timeline_sent = true;
+                }
+            }
+            ok &= expect(timeline_sent,
+                         "expected a timeline object not to wait on a media subscription that is not forwarding");
+        }
     }
 
     {
@@ -10388,6 +10526,43 @@ int main() {
         ok &= expect(!live_transport.writes.empty() &&
                          message_type(live_transport.writes.back().bytes) == 0x09,
                      "expected live publish to finish with PUBLISH_NAMESPACE_DONE");
+    }
+
+    {
+        // stdin live input publishes growing media timeline tracks when asked to:
+        // the catalog lists the timeline and timeline objects follow the media.
+        const auto run_live_timeline = [&](bool timeline_enabled) {
+            MockTransport live_transport;
+            queue_draft16_scheduling_prefix(live_transport);
+            MoqtSession live_session(live_transport, std::string(kTestTrackNamespace), /*auto_forward=*/true, /*publish_catalog=*/true,
+                                     false, std::chrono::seconds(1));
+            if (timeline_enabled) {
+                live_session.set_msf_timeline(true, false);
+            }
+            ok &= expect(live_session.connect(endpoint, tls).ok, "expected live timeline session to connect");
+            const auto live_bytes = concat({make_live_init_mp4(), make_live_media_fragment(0, 0xA1),
+                                            make_live_media_fragment(1000, 0xA2), make_live_media_fragment(2000, 0xA3)});
+            std::istringstream live_input(std::string(live_bytes.begin(), live_bytes.end()));
+            const auto live_status = live_session.publish_live(live_input, DraftVersion::kDraft16, true);
+            ok &= expect(live_status.ok, "expected live timeline publish to succeed: " + live_status.message);
+            std::string all_bytes;
+            for (const auto& write : live_transport.writes) {
+                all_bytes.append(write.bytes.begin(), write.bytes.end());
+            }
+            for (const auto& write : live_transport.object_write_attempts) {
+                all_bytes.append(write.bytes.begin(), write.bytes.end());
+            }
+            return all_bytes;
+        };
+        const std::string without_timeline = run_live_timeline(false);
+        ok &= expect(without_timeline.find("[[") == std::string::npos,
+                     "expected no timeline object on stdin live input by default");
+        const std::string with_timeline = run_live_timeline(true);
+        ok &= expect(with_timeline.find("timeline") != std::string::npos,
+                     "expected the stdin live publish to announce a media timeline track");
+        ok &= expect(with_timeline.find("[[41,[1,0],") != std::string::npos &&
+                         with_timeline.find(",[2,0],") != std::string::npos,
+                     "expected a timeline object listing the published media Locations");
     }
 
     {

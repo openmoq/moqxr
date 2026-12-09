@@ -341,7 +341,8 @@ PreparedPublish Publisher::prepare_file(const std::filesystem::path& path) const
                                    config_.vod,
                                    config_.drm_systems,
                                    config_.msf_version,
-                                   config_.msf_timeline_per_track),
+                                   config_.msf_timeline_per_track,
+                                   config_.paced && !config_.loop && !config_.vod),
     });
 }
 
@@ -369,7 +370,8 @@ PreparedPublish Publisher::prepare_stream(std::istream& input, std::string_view 
                                    config_.vod,
                                    config_.drm_systems,
                                    config_.msf_version,
-                                   config_.msf_timeline_per_track),
+                                   config_.msf_timeline_per_track,
+                                   config_.paced && !config_.loop && !config_.vod),
     });
 }
 
@@ -729,6 +731,7 @@ transport::TransportStatus Publisher::publish_live(const LiveIngestConfig& inges
         active->session->set_publisher_priorities(config_.publisher_priorities);
         active->session->set_initial_group_id(config_.initial_group_id);
         active->session->set_video_alt_group(config_.video_alt_group);
+        active->session->set_msf_timeline(config_.include_msf_timeline, config_.msf_timeline_per_track);
 
         if (!set_active_session(active, resolved_endpoint, true)) {
             return transport::TransportStatus::success();

@@ -1,4 +1,5 @@
 #include "openmoq/publisher/cmsf_packager.h"
+#include "openmoq/publisher/msf_timeline_builder.h"
 #include "openmoq/publisher/cenc.h"
 #include "openmoq/publisher/drm_config.h"
 #include "openmoq/publisher/encoded_sample.h"
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <map>
+#include <numeric>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -110,13 +112,6 @@ std::string sap_track_name(std::string_view media_track_name) {
     return std::string(media_track_name) + "_sap";
 }
 
-std::string msf_timeline_track_name() {
-    return "timeline";
-}
-
-std::string msf_timeline_track_name(std::string_view media_track_name) {
-    return "timeline_" + std::string(media_track_name);
-}
 
 std::uint32_t next_synthetic_track_id(const std::vector<TrackDescription>& tracks) {
     std::uint32_t next_id = 1;
@@ -458,7 +453,8 @@ PublishPlan build_publish_plan(const SegmentedMp4& segmented_mp4,
                                bool vod,
                                const std::vector<DrmSystemConfig>& drm_systems,
                                MsfVersion msf_version,
-                               bool msf_timeline_per_track) {
+                               bool msf_timeline_per_track,
+                               bool msf_timeline_growing) {
     const bool per_track_timeline = include_msf_timeline && msf_timeline_per_track && segmented_mp4.tracks.size() > 1;
     std::vector<TrackDescription> tracks = segmented_mp4.tracks;
     std::uint32_t synthetic_track_id = next_synthetic_track_id(tracks);
@@ -647,7 +643,11 @@ PublishPlan build_publish_plan(const SegmentedMp4& segmented_mp4,
         .owned_payload = catalog_payload,
     });
 
+    const bool growing_timeline = include_msf_timeline && msf_timeline_growing;
+    std::vector<std::size_t> fragment_plan_indices;
+    fragment_plan_indices.reserve(segmented_mp4.fragments.size());
     for (const auto& fragment : segmented_mp4.fragments) {
+        fragment_plan_indices.push_back(plan.objects.size());
         plan.objects.push_back({
             .kind = CmsfObjectKind::kMedia,
             .track_name = fragment.track_name,
@@ -663,7 +663,67 @@ PublishPlan build_publish_plan(const SegmentedMp4& segmented_mp4,
         });
     }
 
-    if (per_track_timeline) {
+    if (growing_timeline) {
+        // Feed the builders in media-time order: progressive input lists one track
+        // after the other, and a builder's clock is the newest record it has seen.
+        const auto record_time_ms = [&](const MediaFragment& fragment) {
+            return msf_version == MsfVersion::k02 ? floor_us_to_ms(fragment.earliest_presentation_time_us)
+                                                  : round_us_to_ms(fragment.start_time_us);
+        };
+        std::vector<std::size_t> feed_order(segmented_mp4.fragments.size());
+        std::iota(feed_order.begin(), feed_order.end(), std::size_t{0});
+        std::stable_sort(feed_order.begin(), feed_order.end(), [&](std::size_t first, std::size_t second) {
+            return record_time_ms(segmented_mp4.fragments[first]) < record_time_ms(segmented_mp4.fragments[second]);
+        });
+
+        std::map<std::string, TimelineBuilder> timeline_builders;
+        const auto push_timeline_objects = [&](const std::string& timeline_track,
+                                               std::vector<TimelineObject> objects) {
+            for (auto& timeline_object : objects) {
+                // Never due before the media it lists, whatever the floor-ms rounding of its records.
+                std::uint64_t due_us = timeline_object.media_time_us;
+                for (const std::size_t ref : timeline_object.refs) {
+                    due_us = std::max(due_us, plan.objects[ref].media_time_us);
+                }
+                plan.objects.push_back({
+                    .kind = CmsfObjectKind::kMetadata,
+                    .track_name = timeline_track,
+                    .group_id = timeline_object.group_id,
+                    .object_id = timeline_object.object_id,
+                    .media_time_us = due_us,
+                    .pace_with_media = true,
+                    .after_object_indices = std::move(timeline_object.refs),
+                    .payload = {},
+                    .owned_payload = std::vector<std::uint8_t>(timeline_object.payload.begin(),
+                                                               timeline_object.payload.end()),
+                });
+            }
+        };
+        for (const std::size_t index : feed_order) {
+            const auto& fragment = segmented_mp4.fragments[index];
+            const std::string timeline_track =
+                per_track_timeline ? msf_timeline_track_name(fragment.track_name) : msf_timeline_track_name();
+            std::size_t source = 0;
+            if (!per_track_timeline) {
+                const auto track_it = std::find_if(segmented_mp4.tracks.begin(), segmented_mp4.tracks.end(),
+                                                   [&](const TrackDescription& track) {
+                                                       return track.track_name == fragment.track_name;
+                                                   });
+                source = static_cast<std::size_t>(track_it - segmented_mp4.tracks.begin());
+            }
+            auto builder_it = timeline_builders.try_emplace(timeline_track, TimelineOptions{}).first;
+            builder_it->second.add_record(record_time_ms(fragment), fragment.group_id, fragment.object_id, 0,
+                                          fragment_plan_indices[index], source);
+            push_timeline_objects(timeline_track, builder_it->second.take_ready());
+        }
+        for (auto& [timeline_track, builder] : timeline_builders) {
+            push_timeline_objects(timeline_track, builder.finish());
+        }
+    }
+
+    if (growing_timeline) {
+        // The growing timeline objects above replace the whole-clip objects.
+    } else if (per_track_timeline) {
         for (const auto& media_track : segmented_mp4.tracks) {
             plan.objects.push_back({
                 .kind = CmsfObjectKind::kMetadata,
@@ -842,7 +902,8 @@ LiveCatalog build_live_catalog(const std::vector<TrackDescription>& tracks,
                                bool is_live,
                                const std::vector<DrmSystemConfig>& drm_systems,
                                std::optional<std::uint32_t> video_alt_group,
-                               MsfVersion msf_version) {
+                               MsfVersion msf_version,
+                               const std::vector<TrackDescription>& timeline_tracks) {
     LiveCatalog result;
 
     // Build per-track init segments (single-track moov), matching the static file publish path.
@@ -914,6 +975,11 @@ LiveCatalog build_live_catalog(const std::vector<TrackDescription>& tracks,
         }
 
         msf_catalog.tracks.push_back(std::move(msf_track));
+    }
+
+    // Media timeline tracks (MSF section 7) carry no init data or protection.
+    for (const auto& timeline : timeline_tracks) {
+        msf_catalog.tracks.push_back(make_msf_track(timeline, is_live, std::nullopt, 0, msf_version));
     }
 
     // Hoisted out of the per-track loop above: apply_drm_system_configs

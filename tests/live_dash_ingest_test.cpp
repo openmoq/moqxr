@@ -1320,5 +1320,41 @@ int main() {
     }
 #endif
 
+    {
+        // The catalog lists a media timeline track only when the session is told to.
+        LiveDashIngestSession plain(8, openmoq::publisher::MediaPackaging::kCmaf);
+        plain.ingest("/ingest/video", make_init_segment(1));
+        plain.ingest("/ingest/video", make_dash_media_fragment(1, 0, {0x11, 0x22, 0x33}));
+        const auto plain_catalog = plain.try_next_object();
+        ok &= expect(plain_catalog.has_value() &&
+                         as_string(plain_catalog->payload).find("mediatimeline") == std::string::npos,
+                     "expected no timeline track in the default DASH catalog");
+
+        LiveDashIngestSession with_timeline(8, openmoq::publisher::MediaPackaging::kCmaf);
+        with_timeline.enable_msf_timeline(/*per_track=*/false);
+        with_timeline.ingest("/ingest/video", make_init_segment(1));
+        with_timeline.ingest("/ingest/video", make_dash_media_fragment(1, 0, {0x11, 0x22, 0x33}));
+        const auto catalog = with_timeline.try_next_object();
+        ok &= expect(catalog.has_value(), "expected a DASH catalog with the timeline enabled");
+        if (catalog) {
+            const std::string json = as_string(catalog->payload);
+            ok &= expect(json.find("\"name\":\"timeline\"") != std::string::npos &&
+                             json.find("\"packaging\":\"mediatimeline\"") != std::string::npos &&
+                             json.find("\"depends\"") != std::string::npos,
+                         "expected a media timeline track that depends on the media track in the DASH catalog");
+        }
+    }
+
+    {
+        // The media timeline needs the earliest presentation time of each object (MSF 02).
+        LiveDashIngestSession session(8, openmoq::publisher::MediaPackaging::kCmaf);
+        session.ingest("/ingest/video", make_init_segment(1));
+        session.ingest("/ingest/video", make_dash_media_fragment(1, 0, {0x11, 0x22, 0x33}));
+        static_cast<void>(session.try_next_object());  // catalog
+        const auto media_object = session.try_next_object();
+        ok &= expect(media_object.has_value() && media_object->earliest_presentation_time_us.has_value(),
+                     "expected DASH media objects to carry the earliest presentation time");
+    }
+
     return ok ? 0 : 1;
 }
