@@ -242,7 +242,7 @@ Rows include `pacing_before`, `pacing_after`, `enqueue`, and `served`/`sent` eve
 - by default, subscribers should subscribe to `catalog` if they need track discovery
 - for file input, `--publish-catalog` proactively sends catalog `PUBLISH`; the catalog is available through `SUBSCRIBE` without it (see [publishing modes](#choose-a-file-publishing-mode))
 - `--sap` adds per-track `*_sap` event timeline tracks and metadata objects
-- With `--paced` a media timeline track grows during the publish (MSF-02 section 7.3 groups: an independent object, then incremental ones), so a player can seek while the clip is still being sent; DASH ingest (`--live-source dash`) grows its timeline the same way with real wallclock values; stdin and SRT live input publish no media timeline yet; unpaced, `--vod` and `--loop` publishes send one whole-clip object
+- With `--paced` a media timeline track grows during the publish (MSF-02 section 7.3 groups: an independent object, then incremental ones), so a player can seek while the clip is still being sent; DASH ingest (`--live-source dash`) grows its timeline the same way with real wallclock values; stdin and SRT live input do the same, listing only media that was published; unpaced, `--vod` and `--loop` publishes send one whole-clip object
 - `--msf-timeline` adds one `timeline` media timeline track covering every media track; `--msf-timeline-per-track` adds one `timeline_<track>` track per media track instead, which is the form to use when a player seeks by applying a timeline entry to each track it depends on
 - media packaging defaults to lower-latency split MOQT objects per group when chunk/sample boundaries are available
 - `--coalesce-cmaf-chunks` disables that split and falls back to one media object per group

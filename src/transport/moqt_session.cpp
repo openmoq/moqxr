@@ -9023,9 +9023,19 @@ TransportStatus MoqtSession::publish_live(const LiveIngestOptions& ingest,
     LiveLocmafEncoders locmaf_encoders;
     LiveLocEncoders loc_encoders;
     openmoq::publisher::LiveCatalog live_catalog;
+    // Timeline tracks are announced and gated like media tracks.
+    std::vector<std::string> live_media_track_names;
+    for (const auto& track : tracks) live_media_track_names.push_back(track.track_name);
+    std::vector<openmoq::publisher::TrackDescription> timeline_tracks;
+    if (msf_timeline_) {
+        timeline_tracks = openmoq::publisher::live_timeline_catalog_tracks(
+            live_media_track_names, msf_timeline_per_track_, static_cast<std::uint32_t>(tracks.size()) + 1);
+    }
+    std::vector<std::string> published_track_names = live_media_track_names;
+    for (const auto& timeline : timeline_tracks) published_track_names.push_back(timeline.track_name);
     try {
         live_catalog = prepare_live_catalog(tracks, synthetic_init, media_packaging_, locmaf_encoders, loc_encoders,
-                                            std::nullopt, msf_version_);
+                                            std::nullopt, msf_version_, timeline_tracks);
         if (media_packaging_ == MediaPackaging::kLoc) {
             for (auto track : tracks) {
                 track.timescale = 90000;
@@ -9077,8 +9087,8 @@ TransportStatus MoqtSession::publish_live(const LiveIngestOptions& ingest,
     std::map<std::string, std::uint64_t> alias_by_track;
     std::uint64_t next_alias = 0;
     alias_by_track.emplace("catalog", next_alias++);
-    for (const auto& track : tracks) {
-        alias_by_track.emplace(track.track_name, next_alias++);
+    for (const auto& track_name : published_track_names) {
+        alias_by_track.emplace(track_name, next_alias++);
     }
     catalog_track_alias_ = alias_by_track.at("catalog");
     catalog_track_alias_known_ = true;
@@ -9258,6 +9268,33 @@ TransportStatus MoqtSession::publish_live(const LiveIngestOptions& ingest,
     LiveSrtLocConverter loc_converter(tracks, loc_encoders);
     std::deque<openmoq::publisher::MediaFragment> loc_ready;
     bool loc_finished = false;
+    // Growing media timeline (MSF 7.3), fed with each media Object once it is
+    // published so a record never lists an Object a subscriber was not sent.
+    std::optional<openmoq::publisher::LiveTimelineFeeder> timeline_feeder;
+    if (!timeline_tracks.empty()) {
+        openmoq::publisher::LiveTimelineOptions timeline_options;
+        timeline_options.per_track = msf_timeline_per_track_;
+        timeline_options.msf_version = msf_version_;
+        timeline_options.initial_group_id = static_cast<std::size_t>(live_resume_group_floor_);
+        timeline_feeder.emplace(live_media_track_names, timeline_options);
+    }
+    std::deque<openmoq::publisher::MediaFragment> timeline_fragments;
+    bool timeline_flushed = false;
+    const auto queue_timeline_objects = [&](std::vector<openmoq::publisher::LiveObject> objects) {
+        for (auto& object : objects) {
+            openmoq::publisher::MediaFragment timeline_fragment;
+            timeline_fragment.group_id = object.group_id;
+            timeline_fragment.object_id = object.object_id;
+            timeline_fragment.track_name = object.track_name;
+            timeline_fragment.start_time_us = object.media_time_us;
+            timeline_fragment.duration_us = object.media_duration_us;
+            timeline_fragment.creation_time_us = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+            timeline_fragment.payload.owned_bytes = std::move(object.payload);
+            timeline_fragments.push_back(std::move(timeline_fragment));
+        }
+    };
     auto drain_queue = [&]() -> TransportStatus {
         while (true) {
             const TransportStatus queue_status =
@@ -9267,7 +9304,12 @@ TransportStatus MoqtSession::publish_live(const LiveIngestOptions& ingest,
                 return queue_status;
             }
             std::optional<openmoq::publisher::MediaFragment> queued_fragment;
-            if (media_packaging_ == MediaPackaging::kLoc) {
+            bool is_timeline_fragment = false;
+            if (!timeline_fragments.empty()) {
+                queued_fragment = std::move(timeline_fragments.front());
+                timeline_fragments.pop_front();
+                is_timeline_fragment = true;
+            } else if (media_packaging_ == MediaPackaging::kLoc) {
                 try {
                     while (loc_ready.empty()) {
                         auto original = queue->try_pop();
@@ -9287,12 +9329,27 @@ TransportStatus MoqtSession::publish_live(const LiveIngestOptions& ingest,
                     return TransportStatus::failure(std::string("LOC SRT encoding failed: ") + error.what());
                 }
             } else queued_fragment = queue->try_pop();
-            if (!queued_fragment.has_value()) break;
+            if (!queued_fragment.has_value()) {
+                // Nothing queued: release records for a stopped track, or all of
+                // them at the end of the input, then drain what that produced.
+                if (timeline_feeder) {
+                    if (queue->done() && !timeline_flushed) {
+                        timeline_flushed = true;
+                        queue_timeline_objects(timeline_feeder->flush());
+                    } else if (!queue->done()) {
+                        queue_timeline_objects(timeline_feeder->flush_idle());
+                    }
+                }
+                if (timeline_fragments.empty()) break;
+                continue;
+            }
             openmoq::publisher::MediaFragment fragment =
                 std::move(*queued_fragment);
-            if (fragment.group_id > kMaxGroupId - live_resume_group_floor_)
-                return TransportStatus::failure("live SRT input exhausted group IDs");
-            fragment.group_id += live_resume_group_floor_;
+            if (!is_timeline_fragment) {
+                if (fragment.group_id > kMaxGroupId - live_resume_group_floor_)
+                    return TransportStatus::failure("live SRT input exhausted group IDs");
+                fragment.group_id += live_resume_group_floor_;
+            }
             const auto object_available_at =
                 live_srt_fragment_available_at(fragment);
 
@@ -9397,6 +9454,17 @@ TransportStatus MoqtSession::publish_live(const LiveIngestOptions& ingest,
                                     static_cast<std::uint64_t>(fragment.group_id),
                                     static_cast<std::uint64_t>(fragment.object_id),
                                     fragment.payload.owned_bytes.size());
+            if (timeline_feeder && !is_timeline_fragment) {
+                openmoq::publisher::LiveObject observed;
+                observed.track_name = fragment.track_name;
+                observed.group_id = fragment.group_id;
+                observed.object_id = fragment.object_id;
+                observed.media_time_us = fragment.start_time_us;
+                observed.media_duration_us = fragment.duration_us;
+                observed.earliest_presentation_time_us = fragment.earliest_presentation_time_us;
+                timeline_feeder->observe(observed);
+                queue_timeline_objects(timeline_feeder->take_ready());
+            }
             if (publish_stats_.objects_published % 100 == 1) {
                 std::cerr << "[moqt-session] published track=" << fragment.track_name
                           << " group=" << fragment.group_id << " obj=" << fragment.object_id

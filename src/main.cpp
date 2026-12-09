@@ -425,12 +425,6 @@ int main(int argc, char** argv) {
                 }
             }
         } else if (live_stdin || live_srt) {
-            if (options.include_msf_timeline) {
-                std::cerr << "warning: --msf-timeline and --msf-timeline-per-track are not published for "
-                          << (live_srt ? "SRT" : "stdin")
-                          << " live input yet; only file input (--paced) and DASH ingest publish a media timeline."
-                          << std::endl;
-            }
             LiveIngestConfig ingest;
             ingest.use_stdin = live_stdin;
 
