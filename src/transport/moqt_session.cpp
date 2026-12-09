@@ -1012,11 +1012,16 @@ void trace_csv_write_served(std::string_view event,
     });
 }
 
+// Media objects and growing-timeline metadata objects are paced by media time.
+bool is_paced_object(const openmoq::publisher::CmsfObject& object) {
+    return object.kind == openmoq::publisher::CmsfObjectKind::kMedia || object.pace_with_media;
+}
+
 void pace_until(std::chrono::steady_clock::time_point start_time,
                 std::uint64_t first_media_time_us,
                 const openmoq::publisher::CmsfObject& object,
                 bool paced) {
-    if (!paced || object.kind != openmoq::publisher::CmsfObjectKind::kMedia) {
+    if (!paced || !is_paced_object(object)) {
         return;
     }
     if (object.media_time_us < first_media_time_us) {
@@ -1120,6 +1125,38 @@ struct ActiveSubscription {
     bool generation_lead_parked = false;
     bool completed = false;
 };
+
+// True while an active subscription still has the plan object at `index` queued
+// to send. A growing-timeline object waits for this to clear so it never goes out
+// before the media it lists, even when priority would pick it first. With no
+// subscription holding the object, nothing waits (the object is not being sent).
+bool object_still_pending_in_subscriptions(const openmoq::publisher::PublishPlan& plan,
+                                           const std::map<std::uint64_t, ActiveSubscription>& subscriptions,
+                                           std::size_t index) {
+    if (index >= plan.objects.size()) {
+        return false;
+    }
+    const auto& object = plan.objects[index];
+    for (const auto& [request_id, active] : subscriptions) {
+        static_cast<void>(request_id);
+        if (active.completed || active.subscribe.track_name != object.track_name ||
+            active.admitted_object_indices.contains(index)) {
+            continue;
+        }
+        const auto frontier_it = active.subgroup_frontiers.find(
+            {static_cast<std::uint64_t>(object.group_id), object.subgroup_id});
+        if (frontier_it == active.subgroup_frontiers.end()) {
+            continue;
+        }
+        const auto& indices = frontier_it->second.object_indices;
+        if (frontier_it->second.next < indices.size() &&
+            std::find(indices.begin() + static_cast<std::ptrdiff_t>(frontier_it->second.next), indices.end(), index) !=
+                indices.end()) {
+            return true;
+        }
+    }
+    return false;
+}
 
 struct DormantPublishedTrack {
     SubscribeMessage subscribe;
@@ -2511,8 +2548,7 @@ public:
         first_generation_at_ = read_now(now_function);
         priority_scheduler_internal::note_generation_availability_storage(1);
         for (const auto& object : plan.objects) {
-            if (object.kind !=
-                openmoq::publisher::CmsfObjectKind::kMedia) {
+            if (!is_paced_object(object)) {
                 continue;
             }
             first_media_time_us_ =
@@ -2530,8 +2566,7 @@ public:
         for (std::size_t index = 0; index < plan.objects.size(); ++index) {
             const auto& object = plan.objects[index];
             if (paced_ && first_media_time_us_.has_value() &&
-                object.kind ==
-                    openmoq::publisher::CmsfObjectKind::kMedia &&
+                is_paced_object(object) &&
                 object.media_time_us >= *first_media_time_us_) {
                 object_offsets_[index] = std::chrono::microseconds(
                     object.media_time_us - *first_media_time_us_);
@@ -2687,7 +2722,7 @@ void rebuild_priority_frontiers(const openmoq::publisher::PublishPlan& plan,
                 // as perpetually "more due" than a slower track still finishing
                 // loop_cycle -- starving it for the length of an entire cycle
                 // (precedes_cross_request has no other signal to break the tie).
-                .media_time_us = object.kind == openmoq::publisher::CmsfObjectKind::kMedia
+                .media_time_us = is_paced_object(object)
                                      ? make_looped_object(object, loop_state, active.loop_cycle).media_time_us
                                      : 0,
                 .request_fairness_round = 0,
@@ -6423,12 +6458,18 @@ TransportStatus serve_subscriptions(PublisherTransport& transport,
                             "transport publish requires materialized object payloads");
                     }
 
-                    if (object.kind == openmoq::publisher::CmsfObjectKind::kMedia &&
-                        !first_media_time_set) {
+                    if (object.pace_with_media &&
+                        object.after_object_index != std::numeric_limits<std::size_t>::max() &&
+                        object_still_pending_in_subscriptions(plan, active_subscriptions,
+                                                              object.after_object_index)) {
+                        not_due_candidates.push_back(selected);
+                        continue;
+                    }
+                    if (is_paced_object(object) && !first_media_time_set) {
                         first_media_time_us = object.media_time_us;
                         first_media_time_set = true;
                     }
-                    if (paced && object.kind == openmoq::publisher::CmsfObjectKind::kMedia &&
+                    if (paced && is_paced_object(object) &&
                         object.media_time_us >= first_media_time_us &&
                         std::chrono::steady_clock::now() <
                             pacing_start + std::chrono::microseconds(object.media_time_us - first_media_time_us)) {
@@ -6543,7 +6584,7 @@ TransportStatus serve_subscriptions(PublisherTransport& transport,
                             // Loop-adjusted -- see the matching comment in
                             // rebuild_priority_frontiers().
                             .media_time_us =
-                                successor.kind == openmoq::publisher::CmsfObjectKind::kMedia
+                                is_paced_object(successor)
                                     ? make_looped_object(successor, loop_state, active.loop_cycle).media_time_us
                                     : 0,
                             .request_fairness_round = 0,
@@ -6718,7 +6759,7 @@ TransportStatus serve_subscriptions(PublisherTransport& transport,
                     return TransportStatus::failure("transport publish requires materialized object payloads");
                 }
 
-                if (object.kind == openmoq::publisher::CmsfObjectKind::kMedia && !first_media_time_set) {
+                if (is_paced_object(object) && !first_media_time_set) {
                     first_media_time_us = object.media_time_us;
                     first_media_time_set = true;
                 }
@@ -7159,7 +7200,7 @@ TransportStatus forward_published_tracks(PublisherTransport& transport,
             if (payload.empty()) {
                 return TransportStatus::failure("transport publish requires materialized object payloads");
             }
-            if (object.kind == openmoq::publisher::CmsfObjectKind::kMedia && !first_media_time_set) {
+            if (is_paced_object(object) && !first_media_time_set) {
                 first_media_time_us = object.media_time_us;
                 first_media_time_set = true;
             }
@@ -7610,7 +7651,7 @@ TransportStatus publish_selected_tracks(PublisherTransport& transport,
             if (payload.empty()) {
                 return TransportStatus::failure("transport publish requires materialized object payloads");
             }
-            if (object.kind == openmoq::publisher::CmsfObjectKind::kMedia && !first_media_time_set) {
+            if (is_paced_object(object) && !first_media_time_set) {
                 first_media_time_us = object.media_time_us;
                 first_media_time_set = true;
             }

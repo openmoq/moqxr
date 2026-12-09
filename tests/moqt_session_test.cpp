@@ -20,6 +20,7 @@
 #include <future>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -1752,6 +1753,11 @@ struct SchedulingObjectSpec {
     std::size_t object_id = 0;
     std::uint64_t media_time_us = 0;
     std::uint8_t marker = 0;
+    // A metadata object; with pace_with_media it is a growing-timeline object
+    // paced like media and gated on the plan object at after_object_index.
+    bool metadata = false;
+    bool pace_with_media = false;
+    std::size_t after_object_index = std::numeric_limits<std::size_t>::max();
 };
 
 PublishPlan make_scheduling_plan(std::vector<SchedulingObjectSpec> specs) {
@@ -1769,12 +1775,14 @@ PublishPlan make_scheduling_plan(std::vector<SchedulingObjectSpec> specs) {
             });
         }
         plan.objects.push_back(CmsfObject{
-            .kind = CmsfObjectKind::kMedia,
+            .kind = spec.metadata ? CmsfObjectKind::kMetadata : CmsfObjectKind::kMedia,
             .track_name = spec.track_name,
             .group_id = spec.group_id,
             .subgroup_id = spec.subgroup_id,
             .object_id = spec.object_id,
             .media_time_us = spec.media_time_us,
+            .pace_with_media = spec.pace_with_media,
+            .after_object_index = spec.after_object_index,
             .owned_payload = {spec.marker},
         });
     }
@@ -4936,6 +4944,57 @@ int main() {
         ok &= expect(video_first < audio_last,
                      "expected a due lower-priority video object to be served before the last, "
                      "not-yet-due higher-priority audio object (no head-of-line blocking in paced mode)");
+    }
+
+    {
+        // Growing-timeline objects are paced with the media they describe, never
+        // sent before the media object they list, and plain metadata is unaffected.
+        const auto run_timeline_case = [&](std::uint8_t timeline_priority, bool timeline_paced, bool paced_publish) {
+            MockTransport transport;
+            queue_draft16_scheduling_prefix(transport);
+            transport.reads[0].push_back(encode_subscribe_message(
+                1, kTestTrackNamespace, "video", 1, DraftVersion::kDraft16, 0, 0, 128, 1));
+            transport.reads[0].push_back(encode_subscribe_message(
+                3, kTestTrackNamespace, "timeline", 1, DraftVersion::kDraft16, 0, 0, timeline_priority, 1));
+            std::vector<SchedulingObjectSpec> specs;
+            for (int i = 0; i < 3; ++i) {
+                specs.push_back({.track_name = "video", .group_id = 0, .subgroup_id = 0,
+                                 .object_id = static_cast<std::size_t>(i),
+                                 .media_time_us = static_cast<std::uint64_t>(i * 100000),
+                                 .marker = static_cast<std::uint8_t>('0' + i)});
+            }
+            specs.push_back({.track_name = "timeline", .group_id = 0, .subgroup_id = 0, .object_id = 0,
+                             .media_time_us = 200000, .marker = 'T', .metadata = true,
+                             .pace_with_media = timeline_paced, .after_object_index = 2});
+            const PublishPlan plan = make_scheduling_plan(specs);
+            MoqtSession session(transport, std::string(kTestTrackNamespace), false, false, paced_publish);
+            ok &= expect(session.connect(endpoint, tls).ok, "expected timeline session connect to succeed");
+            status = session.publish(plan);
+            ok &= expect(status.ok, "expected timeline publish to succeed");
+            std::vector<std::uint8_t> markers;
+            for (const auto& write : transport.writes) {
+                if (write.stream_id == 0 || write.bytes.empty()) {
+                    continue;
+                }
+                const std::uint8_t marker = write.bytes.back();
+                if ((marker >= '0' && marker <= '2') || marker == 'T') {
+                    markers.push_back(marker);
+                }
+            }
+            return markers;
+        };
+
+        const auto waits = run_timeline_case(128, true, true);
+        ok &= expect(!waits.empty() && waits.back() == 'T' && waits.size() == 4,
+                     "expected a paced timeline object to be sent after the media it describes");
+
+        const auto gated = run_timeline_case(0, true, true);
+        ok &= expect(!gated.empty() && gated.back() == 'T' && gated.size() == 4,
+                     "expected a higher-priority timeline object to wait for its media (not sent on priority alone)");
+
+        const auto plain = run_timeline_case(0, false, true);
+        ok &= expect(!plain.empty() && plain.front() == 'T',
+                     "expected plain metadata (not paced with media) to still be sent immediately");
     }
 
     {
