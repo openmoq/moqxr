@@ -4995,6 +4995,49 @@ int main() {
         const auto plain = run_timeline_case(0, false, true);
         ok &= expect(!plain.empty() && plain.front() == 'T',
                      "expected plain metadata (not paced with media) to still be sent immediately");
+
+        {
+            // A media subscription that is not forwarding (forward=0) never sends its
+            // objects, so a timeline-only reader must not wait for them.
+            MockTransport transport;
+            queue_draft16_scheduling_prefix(transport);
+            transport.reads[0].push_back(encode_subscribe_message(
+                1, kTestTrackNamespace, "video", 0, DraftVersion::kDraft16, 0, 0, 128, 1));
+            transport.reads[0].push_back(encode_subscribe_message(
+                3, kTestTrackNamespace, "timeline", 1, DraftVersion::kDraft16, 0, 0, 0, 1));
+            std::vector<SchedulingObjectSpec> specs;
+            for (int i = 0; i < 3; ++i) {
+                specs.push_back({.track_name = "video", .group_id = 0, .subgroup_id = 0,
+                                 .object_id = static_cast<std::size_t>(i),
+                                 .media_time_us = static_cast<std::uint64_t>(i * 100000),
+                                 .marker = static_cast<std::uint8_t>('0' + i)});
+            }
+            specs.push_back({.track_name = "timeline", .group_id = 0, .subgroup_id = 0, .object_id = 0,
+                             .media_time_us = 200000, .marker = 'T', .metadata = true,
+                             .pace_with_media = true, .after_object_index = 2});
+            const PublishPlan plan = make_scheduling_plan(specs);
+            // The non-forwarding subscription never completes, so end the session
+            // (as a closing peer would) once the timeline object has been written.
+            transport.on_read = [](MockTransport& mock, std::uint64_t) {
+                for (const auto& write : mock.writes) {
+                    if (write.stream_id != 0 && !write.bytes.empty() && write.bytes.back() == 'T') {
+                        mock.missing_read_error = "peer closed";
+                    }
+                }
+            };
+            MoqtSession session(transport, std::string(kTestTrackNamespace), false, false, true,
+                                false, std::chrono::seconds(3));
+            ok &= expect(session.connect(endpoint, tls).ok, "expected non-forwarding media session to connect");
+            static_cast<void>(session.publish(plan));
+            bool timeline_sent = false;
+            for (const auto& write : transport.writes) {
+                if (write.stream_id != 0 && !write.bytes.empty() && write.bytes.back() == 'T') {
+                    timeline_sent = true;
+                }
+            }
+            ok &= expect(timeline_sent,
+                         "expected a timeline object not to wait on a media subscription that is not forwarding");
+        }
     }
 
     {

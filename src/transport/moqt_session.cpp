@@ -1139,8 +1139,10 @@ bool object_still_pending_in_subscriptions(const openmoq::publisher::PublishPlan
     const auto& object = plan.objects[index];
     for (const auto& [request_id, active] : subscriptions) {
         static_cast<void>(request_id);
-        if (active.completed || active.subscribe.track_name != object.track_name ||
-            active.admitted_object_indices.contains(index)) {
+        // A subscription that is not forwarding never sends its objects, so waiting
+        // on it would hold the timeline back for good.
+        if (active.completed || active.subscribe.forward == 0 || active.forward_paused_by_update ||
+            active.subscribe.track_name != object.track_name || active.admitted_object_indices.contains(index)) {
             continue;
         }
         const auto frontier_it = active.subgroup_frontiers.find(
