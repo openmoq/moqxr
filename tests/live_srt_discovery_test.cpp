@@ -13,6 +13,7 @@
 #include <future>
 #include <iostream>
 #include <map>
+#include <regex>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -307,6 +308,76 @@ bool srt_session_discovery(const std::filesystem::path& media, bool namespace_up
     return ok;
 }
 
+
+// Growing media timelines on the SRT path: the timeline tracks are announced
+// with the media and their objects, which list published media Locations, are
+// written after the media they list and flushed when the input ends.
+bool srt_session_timeline(const std::filesystem::path& media, bool per_track) {
+    const std::string label = per_track ? "SRT per-track timeline: " : "SRT shared timeline: ";
+    srt_startup();
+    SRTSOCKET reservation;
+    const auto address = reserve_address(reservation);
+    srt_close(reservation);
+    srt_cleanup();
+    DiscoveryPeer peer;
+    peer.reads[3].push_back(openmoq::publisher::transport::encode_setup_message({
+        .draft = DraftVersion::kDraft22,
+        .transport = openmoq::publisher::transport::TransportKind::kWebTransport,
+        .max_request_id = 100,
+    }));
+    peer.reads[0].push_back({0x07, 0, 1, 0});
+    peer.reads[1].push_back({0x51, 0, 11, 1, 1, 5, 'm', 'e', 'd', 'i', 'a', 1, 0x10, 0});
+    peer.reads[1].push_back({0x02, 0, 4, 3, 1, 0x10, 1});
+    const auto endpoint = "127.0.0.1:" + std::to_string(ntohs(address.sin_port));
+    auto sender = std::async(std::launch::async, [&] {
+        std::this_thread::sleep_for(300ms);
+        const auto command = "ffmpeg -hide_banner -loglevel error -stream_loop 2 -re -i " +
+            shell_quote(media.string()) + " -c copy -f mpegts " +
+            shell_quote("srt://" + endpoint + "?mode=caller&latency=20") + " >/dev/null 2>&1";
+        return std::system(command.c_str());
+    });
+    MoqtSession session(peer, "media", false, false, false, std::chrono::seconds(1));
+    session.set_msf_timeline(true, per_track);
+    bool ok = expect(session.connect(EndpointConfig{.host = "127.0.0.1", .port = 4433, .alpn = "moqt-22"}, {}).ok,
+                     (label + "session must connect").c_str());
+    LiveSrtCallerOptions source;
+    source.id = "test"; source.endpoint = endpoint; source.mode = "listener";
+    LiveIngestOptions ingest;
+    ingest.srt_callers.push_back(source);
+    const auto status = session.publish_live(ingest, nullptr, DraftVersion::kDraft22, true, false);
+    const int sender_result = sender.get();
+    ok &= expect(sender_result == 0, (label + "sender must deliver its complete input").c_str());
+    ok &= expect(status.ok, (label + "publish must succeed: " + status.message).c_str());
+    std::string all;
+    for (const auto& write : peer.writes) all.append(write.bytes.begin(), write.bytes.end());
+    ok &= expect(all.find("\"packaging\":\"mediatimeline\"") != std::string::npos,
+                 (label + "the catalog must list a media timeline track").c_str());
+    if (per_track) {
+        ok &= expect(all.find("\"name\":\"timeline_test_video\"") != std::string::npos &&
+                         all.find("\"name\":\"timeline_test_audio\"") != std::string::npos,
+                     (label + "the catalog must list one timeline track per media track").c_str());
+    } else {
+        ok &= expect(all.find("\"name\":\"timeline\"") != std::string::npos,
+                     (label + "the catalog must list one shared timeline track").c_str());
+    }
+    // A timeline object is a JSON array of [media time, [group, object], wallclock].
+    const std::regex record(R"(\[\[[0-9]+,\[[0-9]+,[0-9]+\],[0-9]+\])");
+    const auto first_record = std::sregex_iterator(all.begin(), all.end(), record);
+    ok &= expect(first_record != std::sregex_iterator(), (label + "a timeline object must list media Locations").c_str());
+    if (first_record != std::sregex_iterator()) {
+        // Each timeline object follows media it lists, so the first one comes after media.
+        const auto first_media = all.find("mdat");
+        ok &= expect(first_media != std::string::npos &&
+                         static_cast<std::size_t>(first_record->position()) > first_media,
+                     (label + "the first timeline object must follow published media").c_str());
+    }
+    const std::size_t timeline_objects = std::distance(first_record, std::sregex_iterator());
+    // Each timeline track publishes at least one object, flushed when the input ends.
+    ok &= expect(timeline_objects >= (per_track ? 2U : 1U),
+                 (label + "every timeline track must publish an object (saw " + std::to_string(timeline_objects) + ")").c_str());
+    return ok;
+}
+
 bool srt_session_discovery_regressions() {
     if (std::system("ffmpeg -version >/dev/null 2>&1") != 0) {
         std::cerr << "SKIP: SRT session discovery regression needs the ffmpeg executable\n";
@@ -324,6 +395,20 @@ bool srt_session_discovery_regressions() {
     // and wins over a lower draft-22 migration floor.
     ok &= srt_session_discovery(media, false, false, 1700000000000ULL);
     ok &= srt_session_discovery(media, true, true);
+    ok &= srt_session_timeline(media, false);
+    // Per-track timelines need more than one media track, so build an
+    // audio and video stream (the fixture above is video only).
+    const auto av_media = std::filesystem::temp_directory_path() /
+        ("moqxr-srt-timeline-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".ts");
+    const auto make_av = "ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=size=64x64:rate=30 "
+                         "-f lavfi -i sine=frequency=440:sample_rate=48000 -t 3 -g 15 -c:v libx264 -preset ultrafast "
+                         "-c:a aac -f mpegts " + shell_quote(av_media.string()) + " -y";
+    if (std::system(make_av.c_str()) == 0) {
+        ok &= srt_session_timeline(av_media, true);
+    } else {
+        std::cerr << "SKIP: SRT per-track timeline needs an ffmpeg with libx264 and aac\n";
+    }
+    std::filesystem::remove(av_media);
     std::filesystem::remove(media);
     return ok;
 }
