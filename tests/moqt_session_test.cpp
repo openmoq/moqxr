@@ -2115,6 +2115,58 @@ bool test_live_stdin_loc_audio_group_frames(const EndpointConfig& endpoint, cons
     return ok;
 }
 
+// The group-filling frame ends its stream only when it is written. A
+// subscriber whose range stops before it (here objects 0 to 3 of group 0, with
+// 5 frames per group) never receives it, so group 0's stream must still be
+// finished cleanly, once, and no group after the range may open a stream.
+bool test_live_stdin_loc_audio_group_fill_skipped(const EndpointConfig& endpoint, const TlsConfig& tls) {
+    constexpr std::string_view kNamespace = "interop";
+    constexpr DraftVersion draft = DraftVersion::kDraft22;
+    constexpr std::uint32_t kFrames = 5;
+    MockTransport transport;
+    transport.reads[3].push_back(encode_server_setup_message({.draft = draft, .max_request_id = 100}));
+    transport.reads[0].push_back(encode_publish_namespace_ok_message(draft, 0));
+    transport.reads[4].push_back(encode_publish_namespace_ok_message(draft, 2));
+    transport.reads[1].push_back(encode_subscribe_message(1, kNamespace, "catalog", 1, draft));
+    transport.reads[5].push_back(encode_subscribe_message(3, kNamespace, "soun_1", 1, draft, 0, 0, 128, 0, 0, 0, 0x04,
+                                                          0, std::size_t{3}));
+    for (const std::uint64_t id : {1, 5}) transport.keep_open_streams.insert(id);
+    MoqtSession session(transport, std::string(kNamespace), false, false, false, std::chrono::seconds(1));
+    session.set_media_packaging(MediaPackaging::kLoc);
+    session.set_audio_group_frames(kFrames);
+    bool ok = expect(session.connect(endpoint, tls).ok, "skipped fill: session connects");
+    std::ifstream input(std::filesystem::path(__FILE__).parent_path() / "fixtures/locmaf-audio.mp4",
+                        std::ios::binary);
+    const auto status = session.publish_live(input, draft, true);
+    ok &= expect(status.ok, "skipped fill: live publish succeeds: " + status.message);
+
+    std::map<std::uint64_t, std::vector<const MockTransport::WriteEvent*>> by_stream;
+    for (const auto& write : transport.writes) {
+        if (!is_data_stream_write(write) && !by_stream.contains(write.stream_id)) continue;
+        by_stream[write.stream_id].push_back(&write);
+    }
+    const auto object_count = [](const std::vector<const MockTransport::WriteEvent*>& writes) {
+        return static_cast<std::size_t>(std::count_if(writes.begin(), writes.end(),
+                                                      [](const auto* write) { return !write->bytes.empty(); }));
+    };
+    // One stream carries the catalog; the other is audio group 0. Groups after
+    // the range open nothing.
+    ok &= expect(by_stream.size() == 2, "skipped fill: only the catalog and audio group 0 open streams (saw " +
+                                            std::to_string(by_stream.size()) + ")");
+    const std::vector<const MockTransport::WriteEvent*>* audio = nullptr;
+    for (const auto& [stream_id, writes] : by_stream) {
+        static_cast<void>(stream_id);
+        if (audio == nullptr || object_count(writes) > object_count(*audio)) audio = &writes;
+    }
+    if (audio == nullptr) return expect(false, "skipped fill: an audio stream is written");
+    ok &= expect(object_count(*audio) == 4, "skipped fill: the range delivers frames 0 to 3 (saw " +
+                                                std::to_string(object_count(*audio)) + ")");
+    const std::size_t fins = std::count_if(audio->begin(), audio->end(), [](const auto* write) { return write->fin; });
+    ok &= expect(fins == 1, "skipped fill: the stream is finished exactly once (saw " + std::to_string(fins) + ")");
+    ok &= expect(audio->back()->fin, "skipped fill: the stream's last write carries the FIN");
+    return ok;
+}
+
 // An init segment laid out like a multi-rendition FFmpeg encode: vide_1,
 // soun_2, vide_3 and vide_4, in trak order.
 std::vector<std::uint8_t> make_live_abr_init_mp4() {
@@ -14335,6 +14387,7 @@ int main() {
     ok &= test_live_stdin_initial_group_id(endpoint, tls);
     ok &= test_live_stdin_catalog_framerate_from_fragments(endpoint, tls);
     ok &= test_live_stdin_loc_audio_group_frames(endpoint, tls);
+    ok &= test_live_stdin_loc_audio_group_fill_skipped(endpoint, tls);
     ok &= test_live_srt_object_ends_subgroup();
     ok &= test_publish_request_stream_stop_sending_ends_subscription(endpoint, tls);
     ok &= test_paused_preannounce(endpoint, tls, source_bytes);
