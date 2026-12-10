@@ -21,6 +21,7 @@
 #include "openmoq/publisher/msf_version.h"
 #include "openmoq/publisher/moq_draft.h"
 #include "openmoq/publisher/msf_catalog.h"
+#include "openmoq/publisher/transport/publish_counters.h"
 #include "openmoq/publisher/transport/publisher_transport.h"
 
 namespace openmoq::publisher {
@@ -196,6 +197,21 @@ struct PublisherStats {
     // window, losses), on the raw QUIC transport. Empty with no connection,
     // and on the WebTransport and libmoq backends.
     std::optional<transport::PathQuality> path_quality;
+    // Per track, over every session of this Publisher: what went out, when
+    // the last Object did, and what was skipped and why. A track appears once
+    // an Object of it was sent or skipped. Empty on the libmoq backend.
+    std::vector<transport::TrackPublishStats> tracks;
+    // The subscriptions the current session serves; 0 with no publish running.
+    std::uint64_t subscriptions_active = 0;
+    // The tracks the current session sends Objects of: those with a
+    // subscription, and those a relay asked to be forwarded in its PUBLISH_OK
+    // without one (so it can exceed 0 while subscriptions_active is 0). 0 with
+    // no publish running.
+    std::uint64_t tracks_forwarding = 0;
+    // The relay's refusals of this Publisher's requests, by request and code,
+    // and the GOAWAY messages it sent, over every session.
+    std::vector<transport::RelayRejectionStats> requests_rejected;
+    std::uint64_t goaway_received = 0;
     std::string last_error;
 };
 
@@ -346,6 +362,8 @@ private:
     mutable bool stop_requested_ = false;
     mutable std::uint64_t stop_error_code_ = 0;
     mutable StatsSnapshot stats_;
+    // Shared with every session this Publisher runs (see PublishCounters).
+    std::shared_ptr<transport::PublishCounters> counters_ = std::make_shared<transport::PublishCounters>();
 };
 
 }  // namespace openmoq::publisher

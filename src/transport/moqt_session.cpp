@@ -248,6 +248,49 @@ std::uint8_t object_transport_priority_for_testing(
 
 namespace {
 
+// The counters of the session whose publish call runs on this thread. The
+// relay's answers (REQUEST_ERROR, GOAWAY) are decoded in free functions that
+// have no session, so they report through this. Set by RelayAnswerScope.
+thread_local PublishCounters* t_relay_answer_counters = nullptr;
+
+class RelayAnswerScope {
+public:
+    explicit RelayAnswerScope(PublishCounters& counters)
+        : previous_(t_relay_answer_counters) {
+        t_relay_answer_counters = &counters;
+    }
+    ~RelayAnswerScope() { t_relay_answer_counters = previous_; }
+    RelayAnswerScope(const RelayAnswerScope&) = delete;
+    RelayAnswerScope& operator=(const RelayAnswerScope&) = delete;
+
+private:
+    PublishCounters* previous_;
+};
+
+// The request a refusal answers, as a bounded metrics label.
+std::string_view relay_request_name(std::uint64_t request_type) {
+    switch (request_type) {
+    case 0x06: return "publish_namespace";
+    case 0x1d: return "publish";
+    case 0x03: return "subscribe";
+    case 0x50: return "subscribe_namespace";
+    case 0x51: return "subscribe_tracks";
+    default: return "other";
+    }
+}
+
+void note_relay_rejection(std::string_view request, std::uint64_t code) {
+    if (t_relay_answer_counters != nullptr) {
+        t_relay_answer_counters->record_rejection(request, code);
+    }
+}
+
+void note_relay_goaway() {
+    if (t_relay_answer_counters != nullptr) {
+        t_relay_answer_counters->record_goaway();
+    }
+}
+
 // A live object track's kind comes from its declared media type; a track
 // whose media type is unset counts as other.
 openmoq::publisher::TrackKind live_track_kind(const openmoq::publisher::LiveTrack& track) {
@@ -1410,6 +1453,7 @@ TransportStatus collect_control_acknowledgements(PublisherTransport& transport,
                 if (!decode_request_error(message_bytes, draft, message)) {
                     return protocol_violation(transport, "received invalid PUBLISH_NAMESPACE_ERROR");
                 }
+                note_relay_rejection("publish_namespace", message.error_code);
                 return TransportStatus::failure(
                     "peer rejected namespace publish: " + message.reason,
                     FailureKind::kEndpointPermanent);
@@ -1419,6 +1463,7 @@ TransportStatus collect_control_acknowledgements(PublisherTransport& transport,
                 if (!decode_request_error(message_bytes, draft, message)) {
                     return protocol_violation(transport, "received invalid REQUEST_ERROR");
                 }
+                note_relay_rejection(message.request_id == 0 ? "publish_namespace" : "publish", message.error_code);
                 if (message.request_id == 0 && namespace_responses < expected_namespace_responses) {
                     return TransportStatus::failure(
                         "peer rejected namespace publish: " + message.reason,
@@ -1599,6 +1644,7 @@ TransportStatus send_request_stream_and_wait(PublisherTransport& transport,
                 if (is_draft22_or_later(draft) && !decode_goaway_message(message_bytes, draft, goaway)) {
                     return protocol_violation(transport, "invalid request GOAWAY");
                 }
+                note_relay_goaway();
                 const TransportStatus reset_status = transport.reset_stream(request_stream_id, 0x0);
                 if (!reset_status.ok) {
                     return reset_status;
@@ -1625,6 +1671,7 @@ TransportStatus send_request_stream_and_wait(PublisherTransport& transport,
             // Read now: the decoders that run next for other response types clear it.
             const std::uint64_t request_error_fault = request_error_decoded ? 0 : take_decode_fault();
             if (request_error_decoded) {
+                note_relay_rejection(relay_request_name(request_type), request_error.error_code);
                 // Draft 23 section 9.4.2.1: a REDIRECT for a request about a namespace
                 // (PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, SUBSCRIBE_TRACKS) has no Track Name.
                 if (openmoq::publisher::is_draft23_or_later(draft) && request_error.redirect_has_track_name &&
@@ -1965,6 +2012,7 @@ public:
             return protocol_violation(transport, "invalid request GOAWAY");
         if (!goaway_streams_.insert(stream_id).second)
             return session_violation(transport, draft, kUnexpectedMessageErrorCode, "duplicate request GOAWAY");
+        note_relay_goaway();
         return TransportStatus::success();
     }
     template<class OnTracksForward>
@@ -2144,6 +2192,7 @@ TransportStatus request_goaway(PublisherTransport& transport, DraftVersion draft
         return protocol_violation(transport, "invalid request GOAWAY");
     if (!seen.insert(stream_id).second)
         return session_violation(transport, draft, kUnexpectedMessageErrorCode, "duplicate request GOAWAY");
+    note_relay_goaway();
     return TransportStatus::success();
 }
 
@@ -2168,6 +2217,7 @@ public:
                 GoawayMessage message;
                 if (!decode_goaway_message(bytes, draft, message))
                     return protocol_violation(transport, "invalid control GOAWAY");
+                note_relay_goaway();
                 goaway_ = std::move(message);
                 pending.erase(pending.begin(), pending.begin() + size);
             }
@@ -3069,12 +3119,14 @@ public:
                           std::optional<ObjectWriteOptions> prepared_options =
                               std::nullopt) {
         const Key key{static_cast<std::uint64_t>(object.group_id), object.subgroup_id};
+        last_skip_reason_ = SkipReason::kOther;
         observe_transport_stream_state(transport);
         const TransportStatus history_status = completion_history_status();
         if (!history_status.ok) {
             return {history_status, ServeDisposition::kSkipped};
         }
         if (is_closed(key)) {
+            last_skip_reason_ = closed_reason(key);
             return {TransportStatus::success(), ServeDisposition::kSkipped};
         }
 
@@ -3100,6 +3152,7 @@ public:
                                             delivery_timeouts.subgroup_ms)
                            : std::nullopt);
             if (deadline_reached(read_now(now_function), object_deadline, subgroup_deadline)) {
+                last_skip_reason_ = SkipReason::kDeliveryTimeout;
                 const auto expired_stream_it = streams_.find(key);
                 if (expired_stream_it != streams_.end()) {
                     const std::uint64_t expired_stream_id =
@@ -3234,6 +3287,7 @@ public:
         auto stream_it = streams_.find(key);
         if (stream_it == streams_.end()) {
             pending_objects_.erase(key);
+            last_skip_reason_ = is_closed(key) ? closed_reason(key) : SkipReason::kOther;
             return {TransportStatus::success(), ServeDisposition::kSkipped};
         }
         stream_it->second.transport_priority = transport_priority;
@@ -3243,6 +3297,7 @@ public:
         if (deadline_reached(read_now(now_function),
                              options.object_deadline,
                              options.subgroup_deadline)) {
+            last_skip_reason_ = SkipReason::kDeliveryTimeout;
             const bool completion_recorded = close_subgroup(key);
             const TransportStatus reset_status =
                 transport.reset_stream(stream_id, kDeliveryTimeoutErrorCode);
@@ -3278,6 +3333,7 @@ public:
         if (result.disposition == ObjectWriteDisposition::kFailed) {
             observe_transport_stream_state(transport);
             if (is_closed(key)) {
+                last_skip_reason_ = closed_reason(key);
                 return {TransportStatus::success(), ServeDisposition::kSkipped};
             }
             return {TransportStatus::failure(
@@ -3303,6 +3359,8 @@ public:
         return {TransportStatus::success(), ServeDisposition::kAccepted};
     }
 
+    // Why the last try_serve() that skipped its Object did so.
+    SkipReason last_skip_reason() const { return last_skip_reason_; }
     std::uint64_t stream_count() const { return stream_count_; }
     // Completed, reset, or stopped by the peer: nothing more goes on it.
     bool subgroup_closed(std::uint64_t group_id, std::uint64_t subgroup_id) const {
@@ -3524,6 +3582,11 @@ private:
                                                  key.subgroup_id);
     }
 
+    SkipReason closed_reason(const Key& key) const {
+        return peer_stopped_subgroups_.contains(key.group_id, key.subgroup_id) ? SkipReason::kPeerStopSending
+                                                                                : SkipReason::kSubgroupClosed;
+    }
+
     void note_completion_storage() const {
         priority_scheduler_internal::note_subgroup_completion_storage(
             closed_subgroups_.storage_entry_count() +
@@ -3616,6 +3679,7 @@ private:
     BoundedSubgroupCompletionTracker peer_stopped_subgroups_;
     bool completion_history_exhausted_ = false;
     std::uint64_t stream_count_ = 0;
+    SkipReason last_skip_reason_ = SkipReason::kOther;
 };
 
 // A QUIC stream ID with bit 0x2 clear is bidirectional: a request stream.
@@ -8208,7 +8272,11 @@ MoqtSession::MoqtSession(PublisherTransport& transport,
       now_function_(now_function ? std::move(now_function) : steady_now_function()) {}
 
 void MoqtSession::reset_publish_stats() {
-    publish_stats_ = PublishStats{};
+    // Only the session's own totals restart: the shared per-track counters
+    // span every session of a Publisher.
+    publish_stats_.bytes_published.store(0, std::memory_order_relaxed);
+    publish_stats_.objects_published.store(0, std::memory_order_relaxed);
+    publish_stats_.groups_published.store(0, std::memory_order_relaxed);
     last_group_by_track_.clear();
     largest_sent_by_track_.clear();
 }
@@ -8223,13 +8291,14 @@ void MoqtSession::record_published_object(const std::string& track_name,
     if (!first_sent) {
         largest_it->second = std::max(largest_it->second, sent);
     }
-    publish_stats_.bytes_published += static_cast<std::uint64_t>(payload_bytes);
-    publish_stats_.objects_published += 1;
+    publish_stats_.bytes_published.fetch_add(static_cast<std::uint64_t>(payload_bytes), std::memory_order_relaxed);
+    publish_stats_.objects_published.fetch_add(1, std::memory_order_relaxed);
     auto [it, inserted] = last_group_by_track_.emplace(track_name, group_id);
     if (inserted || it->second != group_id) {
-        publish_stats_.groups_published += 1;
+        publish_stats_.groups_published.fetch_add(1, std::memory_order_relaxed);
         it->second = group_id;
     }
+    counters_->record_published(track_name, group_id, payload_bytes);
 }
 
 std::optional<std::pair<std::size_t, std::size_t>> MoqtSession::largest_sent_object(
@@ -8242,7 +8311,11 @@ std::optional<std::pair<std::size_t, std::size_t>> MoqtSession::largest_sent_obj
 }
 
 MoqtSession::PublishStats MoqtSession::publish_stats() const {
-    return publish_stats_;
+    return PublishStats{
+        .bytes_published = publish_stats_.bytes_published.load(std::memory_order_relaxed),
+        .objects_published = publish_stats_.objects_published.load(std::memory_order_relaxed),
+        .groups_published = publish_stats_.groups_published.load(std::memory_order_relaxed),
+    };
 }
 
 void MoqtSession::remember_catalog_delivery_timeouts(DeliveryTimeouts delivery_timeouts) {
@@ -8472,6 +8545,7 @@ void MoqtSession::record_loc_decoder_configs(
 }
 
 TransportStatus MoqtSession::publish(const openmoq::publisher::PublishPlan& plan) try {
+    const RelayAnswerScope relay_answer_scope(*counters_);
     try {
         for (const auto& track : plan.tracks) {
             if (track.packaging == "loc" && !is_draft18_or_later(plan.draft.version)) {
@@ -8920,6 +8994,7 @@ TransportStatus MoqtSession::publish_live(const LiveIngestOptions& ingest,
                                           openmoq::publisher::DraftVersion draft_version,
                                           bool split_cmaf_chunks,
                                           bool stream_per_object) try {
+    const RelayAnswerScope relay_answer_scope(*counters_);
     if (media_packaging_ == MediaPackaging::kLoc &&
         (!is_draft18_or_later(draft_version) || !split_cmaf_chunks || stream_per_object)) {
         return TransportStatus::failure("LOC requires draft 18 or later, split chunks, and GOP subgroup streams");
@@ -9486,12 +9561,12 @@ TransportStatus MoqtSession::publish_live(const LiveIngestOptions& ingest,
                           << " group=" << fragment.group_id << " obj=" << fragment.object_id
                           << " bytes=" << fragment.payload.owned_bytes.size() << std::endl;
             }
-            if (publish_stats_.objects_published % 100 == 1) {
+            if (publish_stats_.objects_published.load(std::memory_order_relaxed) % 100 == 1) {
                 std::cerr << "[moqt-session] published track=" << fragment.track_name
                           << " group=" << fragment.group_id << " obj=" << fragment.object_id
                           << " bytes=" << fragment.payload.owned_bytes.size()
-                          << " total_objects=" << publish_stats_.objects_published
-                          << " total_groups=" << publish_stats_.groups_published << std::endl;
+                          << " total_objects=" << publish_stats_.objects_published.load(std::memory_order_relaxed)
+                          << " total_groups=" << publish_stats_.groups_published.load(std::memory_order_relaxed) << std::endl;
             }
         }
         return TransportStatus::success();
@@ -10283,6 +10358,7 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
                                            std::span<const std::uint8_t> resume_bytes,
                                            std::uint64_t resume_group_floor,
                                            std::uint64_t resume_catalog_group_floor) try {
+    const RelayAnswerScope relay_answer_scope(*counters_);
     if (const auto floor_status = apply_live_group_floors(
             resume_group_floor, resume_catalog_group_floor);
         !floor_status.ok) {
@@ -12066,6 +12142,7 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
                     !publish_request_id_to_track.contains(rejection.request_id)) {
                     return {protocol_violation(transport_, "invalid live PUBLISH_ERROR"), 0};
                 }
+                note_relay_rejection("publish", rejection.error_code);
                 return {TransportStatus::failure("peer rejected live track publish", FailureKind::kEndpointPermanent), 0};
             }
             if (draft_version == DraftVersion::kDraft16 && message_type == 0x05) {
@@ -12074,6 +12151,7 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
                     (rejection.request_id != 0 && !publish_request_id_to_track.contains(rejection.request_id))) {
                     return {protocol_violation(transport_, "invalid live REQUEST_ERROR"), 0};
                 }
+                note_relay_rejection(rejection.request_id == 0 ? "publish_namespace" : "publish", rejection.error_code);
                 return {TransportStatus::failure("peer rejected live publication", FailureKind::kEndpointPermanent), 0};
             }
             // Skip other message types
@@ -12434,6 +12512,7 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
 
 TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::LiveObjectSource& source,
                                                   openmoq::publisher::DraftVersion draft_version) try {
+    const RelayAnswerScope relay_answer_scope(*counters_);
     if (transport_.state() != ConnectionState::kConnected) {
         return TransportStatus::failure("transport is not connected");
     }
@@ -12615,6 +12694,14 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
         }
     };
     std::map<std::uint64_t, SubscribeMessage> active_subscriptions;
+    // The counts stats() reports, which drop to 0 when the publish ends.
+    struct ActiveSubscriptionsReset {
+        PublishCounters& counters;
+        ~ActiveSubscriptionsReset() {
+            counters.set_active_subscriptions(0);
+            counters.set_tracks_forwarding(0);
+        }
+    } active_subscriptions_reset{*counters_};
     std::map<std::uint64_t, std::string> joinable_subscriptions;
     std::set<std::pair<std::vector<std::string>, std::string>> established_subscription_tracks;
     std::vector<std::vector<std::string>> established_namespace_prefixes;
@@ -13731,6 +13818,14 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
         if (!status.ok) {
             return status;
         }
+        counters_->set_active_subscriptions(active_subscriptions.size());
+        // As the gates below: without request streams an auto-forwarded
+        // publish sends every track once the catalog is out; otherwise a
+        // track goes out while it is in subscribed_tracks.
+        counters_->set_tracks_forwarding(
+            auto_forward_ && !uses_request_streams(draft_version)
+                ? (live_object_catalog_sent ? alias_by_track.size() : 0)
+                : subscribed_tracks.size());
 
         std::vector<std::uint8_t> chunk;
         bool read_fin = false;
@@ -13903,22 +13998,28 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
         }
         if (auto_forward_ && !live_object_catalog_sent) {
             if (loc_tracks.contains(next->track_name)) loc_waiting_for_group.insert(next->track_name);
+            counters_->record_skipped(next->track_name, SkipReason::kNoSubscription);
             continue;
         }
         if (auto_forward_ && uses_request_streams(draft_version) &&
             !subscribed_tracks.contains(next->track_name)) {
             if (loc_tracks.contains(next->track_name)) loc_waiting_for_group.insert(next->track_name);
+            counters_->record_skipped(next->track_name, SkipReason::kNoSubscription);
             continue;
         }
         if (!auto_forward_ && !subscribed_tracks.contains(next->track_name)) {
             if (loc_tracks.contains(next->track_name)) loc_waiting_for_group.insert(next->track_name);
+            counters_->record_skipped(next->track_name, SkipReason::kNoSubscription);
             continue;
         }
 
         if (loc_tracks.contains(next->track_name)) {
             if (next->object_id != 0) {
                 const auto delivered = last_group_id_by_track.find(next->track_name);
-                if (loc_waiting_for_group.contains(next->track_name) || delivered == last_group_id_by_track.end() || delivered->second != next->group_id) continue;
+                if (loc_waiting_for_group.contains(next->track_name) || delivered == last_group_id_by_track.end() || delivered->second != next->group_id) {
+                    counters_->record_skipped(next->track_name, SkipReason::kOther);
+                    continue;
+                }
             }
             if (next->object_id == 0) loc_waiting_for_group.erase(next->track_name);
             if (next->subgroup_id != 0) return TransportStatus::failure("LOC requires subgroup zero");
@@ -13996,6 +14097,7 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
                     ? &published_settings_it->second
                     : nullptr)) {
             if (loc_tracks.contains(next->track_name)) loc_waiting_for_group.insert(next->track_name);
+            counters_->record_skipped(next->track_name, SkipReason::kFiltered);
             continue;
         }
         const std::uint64_t send_seq = next_send_seq();
@@ -14055,6 +14157,7 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
         }
         if (!object_published) {
             if (loc_tracks.contains(next->track_name)) loc_waiting_for_group.insert(next->track_name);
+            counters_->record_skipped(next->track_name, sender.last_skip_reason());
             continue;
         }
         record_published_object(next->track_name,
@@ -14237,6 +14340,7 @@ TransportStatus MoqtSession::close(std::uint64_t application_error_code) {
 
 TransportStatus MoqtSession::end_broadcast(openmoq::publisher::EndBroadcastMode mode,
                                            openmoq::publisher::DraftVersion draft_version) {
+    const RelayAnswerScope relay_answer_scope(*counters_);
     TransportStatus status = TransportStatus::success();
 
     // Publish the final independent catalog (MSF 11.3) via the persistent
@@ -14326,6 +14430,7 @@ TransportStatus MoqtSession::ensure_control_stream(openmoq::publisher::DraftVers
 }
 
 TransportStatus MoqtSession::ensure_setup(openmoq::publisher::DraftVersion draft) try {
+    const RelayAnswerScope relay_answer_scope(*counters_);
     if (setup_complete_) {
         return TransportStatus::success();
     }

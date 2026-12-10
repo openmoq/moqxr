@@ -2626,9 +2626,24 @@ bool test_paused_preannounce_live(const EndpointConfig& endpoint, const TlsConfi
                         LiveObject{.track_name = "video", .group_id = 1, .payload = {media_marker}},
                     };
                     std::size_t next = 0;
-                    const LiveObjectSource source = listed_object_source(
+                    LiveObjectSource source = listed_object_source(
                         {LiveTrack{.track_name = "catalog"}, LiveTrack{.track_name = "video"}}, objects, next);
+                    // What stats() would report while the publish runs: a
+                    // track resumed by the relay goes out with no SUBSCRIBE.
+                    const auto counters = session.publish_counters();
+                    std::uint64_t most_forwarding = 0;
+                    std::uint64_t most_subscriptions = 0;
+                    source.next_object = [&, read = source.next_object]() {
+                        most_forwarding = std::max(most_forwarding, counters->tracks_forwarding());
+                        most_subscriptions = std::max(most_subscriptions, counters->active_subscriptions());
+                        return read();
+                    };
                     static_cast<void>(session.publish_live_objects(source, draft));
+                    ok &= expect(most_subscriptions == 0, label + "no subscription is counted");
+                    ok &= expect((most_forwarding > 0) == (resume != Resume::kNothing),
+                                 label + "tracks_forwarding counts the resumed track, got " +
+                                     std::to_string(most_forwarding));
+                    ok &= expect(counters->tracks_forwarding() == 0, label + "tracks_forwarding is 0 once it ends");
                 }
                 for (const std::uint64_t stream : {4, 8}) {
                     ok &= expect(std::any_of(transport.writes.begin(), transport.writes.end(), [&](const auto& write) {

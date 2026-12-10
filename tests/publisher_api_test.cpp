@@ -45,6 +45,7 @@ using openmoq::publisher::transport::ConnectionState;
 using openmoq::publisher::transport::EndpointConfig;
 using openmoq::publisher::transport::FailureKind;
 using openmoq::publisher::transport::PathQuality;
+using openmoq::publisher::transport::SkipReason;
 using openmoq::publisher::transport::PublisherTransport;
 using openmoq::publisher::transport::StreamDirection;
 using openmoq::publisher::transport::TlsConfig;
@@ -465,9 +466,16 @@ struct SubscribedTransport final : PublisherTransport {
     struct Record {
         std::atomic<bool> closed{false};
     };
-    explicit SubscribedTransport(std::shared_ptr<Record> record) : record(std::move(record)) {
+    // With reject_namespace, the relay refuses the namespace instead
+    // (PUBLISH_NAMESPACE_ERROR, code 0x1 UNAUTHORIZED).
+    explicit SubscribedTransport(std::shared_ptr<Record> record, bool reject_namespace = false)
+        : record(std::move(record)) {
         script.push_back(openmoq::publisher::transport::encode_server_setup_message(
             {.draft = DraftVersion::kDraft14, .max_request_id = 8}));
+        if (reject_namespace) {
+            script.push_back(draft14_control_message(0x08, {0x00, 0x01, 0x02, 'n', 'o'}));
+            return;
+        }
         script.push_back(draft14_namespace_ok());
         script.push_back(draft14_subscribe("app", "events"));
     }
@@ -608,6 +616,166 @@ bool test_stats_report_namespace_accepted() {
     ok &= expect(!publish_status.ok, "expected the publish to fail when the connection drops");
     ok &= expect(!publisher.stats().namespace_accepted, "expected no accepted namespace once the session ended");
     ok &= expect(!publisher.stats().path_quality.has_value(), "expected no path quality once the session ended");
+    return ok;
+}
+
+// stats() splits what went out by track, with the time of each track's last
+// Object, and counts what was skipped and why. The relay subscribes to
+// "events" only, so the Objects of "other" are skipped for want of a
+// subscription. A second thread reads stats() all along, as a metrics scrape
+// does: a TSan build checks that the counters are safe to read meanwhile.
+bool test_stats_report_tracks_skips_and_subscriptions() {
+    bool ok = true;
+    PublisherConfig config;
+    config.draft_version = DraftVersion::kDraft14;
+    config.track_namespace = "app";
+    config.await_subscriber_indefinitely = true;
+    auto record = std::make_shared<SubscribedTransport::Record>();
+    Publisher publisher(config, [record](TransportKind) -> std::unique_ptr<PublisherTransport> {
+        return std::make_unique<SubscribedTransport>(record);
+    });
+    ok &= expect(publisher.stats().tracks.empty(), "expected no track counts before the publish");
+    ok &= expect(publisher.stats().subscriptions_active == 0, "expected no subscription before the publish");
+    ok &= expect(publisher.stats().tracks_forwarding == 0, "expected no forwarded track before the publish");
+    std::atomic<std::uint64_t> pulled{0};
+    LiveObjectSource source{
+        .tracks = {LiveTrack{.track_name = "events"}, LiveTrack{.track_name = "other"}},
+        .next_object = [&pulled]() -> std::optional<LiveObject> {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            const std::uint64_t index = pulled++;
+            if (index % 2 == 1) {
+                return LiveObject{.track_name = "other", .group_id = index / 6, .object_id = (index / 2) % 3,
+                                  .payload = {0x09}};
+            }
+            // Three Objects per Group of "events".
+            return LiveObject{.track_name = "events", .group_id = index / 6, .object_id = (index / 2) % 3,
+                              .payload = {0x01, 0x02, 0x03, 0x04},
+                              .final_in_subgroup = (index / 2) % 3 == 2};
+        },
+    };
+    EndpointConfig endpoint;
+    endpoint.transport = TransportKind::kRawQuic;
+    endpoint.host = "relay.example";
+    endpoint.port = 443;
+
+    std::atomic<bool> polling{true};
+    std::uint64_t polls = 0;
+    std::thread poller([&] {
+        while (polling.load()) {
+            const auto snapshot = publisher.stats();
+            for (const auto& track : snapshot.tracks) {
+                polls += track.objects_published > 0 ? 1 : 0;
+            }
+        }
+    });
+    TransportStatus publish_status = TransportStatus::success();
+    std::thread publishing([&] { publish_status = publisher.publish_live_objects(source, endpoint); });
+    const auto events_sent = [&publisher]() -> std::uint64_t {
+        for (const auto& track : publisher.stats().tracks) {
+            if (track.track_name == "events") return track.objects_published;
+        }
+        return 0;
+    };
+    for (int i = 0; i < 5000 && events_sent() < 12; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const auto during = publisher.stats();
+    ok &= expect(during.subscriptions_active == 1,
+                 "expected one active subscription while the publish runs, got " +
+                     std::to_string(during.subscriptions_active));
+    ok &= expect(during.tracks_forwarding >= 1,
+                 "expected the subscribed track to be forwarded, got " + std::to_string(during.tracks_forwarding));
+    const auto before_send = std::chrono::system_clock::now() - std::chrono::minutes(1);
+    bool saw_events = false;
+    bool saw_other = false;
+    std::uint64_t per_track_objects = 0;
+    for (const auto& track : during.tracks) {
+        per_track_objects += track.objects_published;
+        if (track.track_name == "events") {
+            saw_events = true;
+            ok &= expect(track.objects_published >= 12, "expected the Objects of events to be counted");
+            ok &= expect(track.bytes_published == 4 * track.objects_published,
+                         "expected the payload bytes of events to be counted");
+            ok &= expect(track.groups_published >= 4 && track.groups_published <= track.objects_published / 3 + 1,
+                         "expected one Group per three Objects of events, got " +
+                             std::to_string(track.groups_published));
+            ok &= expect(track.last_published_at.has_value() && *track.last_published_at > before_send,
+                         "expected the time of the last Object of events");
+            ok &= expect(track.objects_skipped[static_cast<std::size_t>(SkipReason::kNoSubscription)] == 0,
+                         "expected no Object of the subscribed track to be skipped");
+        }
+        if (track.track_name == "other") {
+            saw_other = true;
+            ok &= expect(track.objects_published == 0, "expected no Object of the unsubscribed track to go out");
+            ok &= expect(track.objects_skipped[static_cast<std::size_t>(SkipReason::kNoSubscription)] > 0,
+                         "expected the Objects of the unsubscribed track to be skipped for want of a subscription");
+            ok &= expect(!track.last_published_at.has_value(), "expected no send time for a track never sent");
+        }
+    }
+    ok &= expect(saw_events && saw_other, "expected both tracks in stats().tracks");
+    ok &= expect(per_track_objects <= during.objects_published,
+                 "expected the per-track counts within the session total");
+    record->closed = true;
+    publishing.join();
+    polling = false;
+    poller.join();
+    ok &= expect(polls > 0, "expected the concurrent reader to see the counts");
+    const auto after = publisher.stats();
+    ok &= expect(after.subscriptions_active == 0, "expected no active subscription once the publish ended");
+    ok &= expect(after.tracks_forwarding == 0, "expected no forwarded track once the publish ended");
+    ok &= expect(!after.tracks.empty() && after.tracks.front().objects_published > 0,
+                 "expected the per-track counts to outlive the publish");
+    return ok;
+}
+
+// A refusal from the relay is counted by request and by code, with the code
+// named as moqx names it.
+bool test_stats_count_relay_rejections() {
+    bool ok = true;
+    PublisherConfig config;
+    config.draft_version = DraftVersion::kDraft14;
+    config.track_namespace = "app";
+    auto record = std::make_shared<SubscribedTransport::Record>();
+    Publisher publisher(config, [record](TransportKind) -> std::unique_ptr<PublisherTransport> {
+        return std::make_unique<SubscribedTransport>(record, true);
+    });
+    LiveObjectSource source{
+        .tracks = {LiveTrack{.track_name = "events"}},
+        .next_object = []() -> std::optional<LiveObject> {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return LiveObject{.track_name = "events", .payload = {0x01}};
+        },
+    };
+    EndpointConfig endpoint;
+    endpoint.transport = TransportKind::kRawQuic;
+    endpoint.host = "relay.example";
+    endpoint.port = 443;
+    const auto status = publisher.publish_live_objects(source, endpoint);
+    ok &= expect(!status.ok, "expected the publish to fail when the relay refuses the namespace");
+    const auto rejected = publisher.stats().requests_rejected;
+    ok &= expect(rejected.size() == 1 && rejected.front().request == "publish_namespace" &&
+                     rejected.front().code == "unauthorized" && rejected.front().count == 1,
+                 "expected one publish_namespace refusal with code unauthorized");
+    ok &= expect(publisher.stats().goaway_received == 0, "expected no GOAWAY");
+    return ok;
+}
+
+// The names metrics use for skip reasons and request error codes.
+bool test_metric_label_names() {
+    using openmoq::publisher::transport::request_error_code_name;
+    using openmoq::publisher::transport::skip_reason_name;
+    bool ok = true;
+    ok &= expect(skip_reason_name(SkipReason::kNoSubscription) == "no_subscription", "no_subscription label");
+    ok &= expect(skip_reason_name(SkipReason::kDeliveryTimeout) == "delivery_timeout", "delivery_timeout label");
+    ok &= expect(skip_reason_name(SkipReason::kPeerStopSending) == "peer_stop_sending", "peer_stop_sending label");
+    ok &= expect(request_error_code_name(0x1) == "unauthorized", "unauthorized label");
+    // moxygen's RequestErrorCode values, which moqx labels.
+    ok &= expect(request_error_code_name(0x6) == "going_away", "GOING_AWAY (0x6) label");
+    ok &= expect(request_error_code_name(0x10) == "track_not_exist", "DOES_NOT_EXIST (0x10) label");
+    ok &= expect(request_error_code_name(0x11) == "invalid_range", "INVALID_RANGE (0x11) label");
+    ok &= expect(request_error_code_name(0x4) == "cancelled" && request_error_code_name(0x5) == "cancelled",
+                 "the auth token codes, which moqx does not list, map to cancelled");
+    ok &= expect(request_error_code_name(0x999) == "cancelled", "unknown codes map to cancelled, as in moqx");
     return ok;
 }
 
@@ -1021,6 +1189,14 @@ bool test_live_source_goaway_continues_and_replays_catalog(bool with_delta = fal
     endpoint.port = 443;
     const auto status = publisher.publish_live_objects(source, endpoint);
     bool ok = expect(status.ok, "live source migration completes remaining objects: " + status.message);
+    // MigrationTransport hands the GOAWAY over as a transport status, not as
+    // wire bytes, so goaway_received (counted where GOAWAY is decoded) stays 0.
+    std::uint64_t video_objects = 0;
+    for (const auto& track : publisher.stats().tracks) {
+        if (track.track_name == "video") video_objects = track.objects_published;
+    }
+    ok &= expect(video_objects == 2, "expected the per-track count to span the migrated sessions, got " +
+                                         std::to_string(video_objects));
     ok &= expect(records.size() == 2 && *reads == (with_delta ? 5 : 4),
                  "live source callback continues once without restarting");
     if (records.size() == 2) {
@@ -1275,6 +1451,9 @@ int main() {
     ok &= test_disconnect_during_live_publish_closes_once();
     ok &= test_stats_keep_sent_counts_after_publish_fails();
     ok &= test_stats_report_namespace_accepted();
+    ok &= test_stats_report_tracks_skips_and_subscriptions();
+    ok &= test_stats_count_relay_rejections();
+    ok &= test_metric_label_names();
     ok &= test_disconnect_during_publish_is_not_retried();
     ok &= test_disconnect_during_connect_waits_for_connect();
     ok &= test_disconnect_does_not_follow_goaway();

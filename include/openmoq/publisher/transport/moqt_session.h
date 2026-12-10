@@ -9,6 +9,7 @@
 #include "openmoq/publisher/track_properties.h"
 #include "openmoq/publisher/transport/moqt_control_messages.h"
 #include "openmoq/publisher/transport/publisher_transport.h"
+#include "openmoq/publisher/transport/publish_counters.h"
 
 #include <atomic>
 #include <functional>
@@ -21,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -135,7 +137,18 @@ public:
     // PUBLISH_DONE reports stream_count 0 rather than a fabricated number.
     TransportStatus end_broadcast(openmoq::publisher::EndBroadcastMode mode,
                                   openmoq::publisher::DraftVersion draft_version);
+    // Safe to read from another thread while a publish runs.
     PublishStats publish_stats() const;
+    // The per-track, skip, subscription and relay-answer counters this
+    // session adds to. A Publisher shares one set across the sessions it
+    // runs; a session made on its own has its own set. Set it before a
+    // publish starts.
+    void set_publish_counters(std::shared_ptr<PublishCounters> counters) {
+        if (counters) {
+            counters_ = std::move(counters);
+        }
+    }
+    const std::shared_ptr<PublishCounters>& publish_counters() const { return counters_; }
     // True once the relay has answered this session's PUBLISH_NAMESPACE with
     // PUBLISH_NAMESPACE_OK (REQUEST_OK from draft 16). Safe to read from
     // another thread. A new session starts false.
@@ -281,7 +294,14 @@ private:
     bool namespace_stream_open_ = false;
     std::atomic<bool> namespace_accepted_{false};
     std::map<std::uint64_t, std::uint64_t> publish_stream_id_by_request_id_;
-    PublishStats publish_stats_{};
+    // Written by the publish thread, read by publish_stats() from any thread.
+    struct AtomicPublishStats {
+        std::atomic<std::uint64_t> bytes_published{0};
+        std::atomic<std::uint64_t> objects_published{0};
+        std::atomic<std::uint64_t> groups_published{0};
+    };
+    AtomicPublishStats publish_stats_{};
+    std::shared_ptr<PublishCounters> counters_ = std::make_shared<PublishCounters>();
     std::vector<std::uint8_t> live_resume_bytes_;
     std::uint64_t live_resume_group_floor_ = 0;
     std::uint64_t initial_group_id_ = 0;
