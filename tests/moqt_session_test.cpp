@@ -10701,8 +10701,12 @@ int main() {
         const std::string with_timeline = run_live_timeline(true);
         ok &= expect(with_timeline.find("timeline") != std::string::npos,
                      "expected the stdin live publish to announce a media timeline track");
-        ok &= expect(with_timeline.find("[[41,[1,0],") != std::string::npos &&
-                         with_timeline.find(",[2,0],") != std::string::npos,
+        // The stdin reader trims each track's queue to its latest two groups, so
+        // whether group 0 is sent before the reader reaches group 2 depends on
+        // timing. Groups 1 and 2 are always sent; only they are asserted, and
+        // not at the start of the list, which group 0's record would occupy.
+        ok &= expect(with_timeline.find("[41,[1,0],") != std::string::npos &&
+                         with_timeline.find("[83,[2,0],") != std::string::npos,
                      "expected a timeline object listing the published media Locations");
     }
 
