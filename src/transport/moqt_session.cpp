@@ -1513,6 +1513,7 @@ TransportStatus collect_control_acknowledgements(PublisherTransport& transport,
                     return TransportStatus::failure("received duplicate publish response request_id");
                 }
                 seen_publish_response_ids.insert(message.request_id);
+                note_relay_rejection("publish", message.error_code);
                 return TransportStatus::failure(
                     "peer rejected track publish: " + message.reason,
                     FailureKind::kEndpointPermanent);

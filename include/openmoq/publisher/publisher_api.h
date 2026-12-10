@@ -199,9 +199,11 @@ struct PublisherStats {
     std::optional<transport::PathQuality> path_quality;
     // Per track, over every session of this Publisher: what went out, when
     // the last Object did, and what was skipped and why. A track appears once
-    // an Object of it was sent or skipped. Empty on the libmoq backend.
+    // an Object of it was sent or skipped. Only publish_live_objects() counts
+    // skips. Empty on the libmoq backend.
     std::vector<transport::TrackPublishStats> tracks;
-    // The subscriptions the current session serves; 0 with no publish running.
+    // The subscriptions the current session serves. This and tracks_forwarding
+    // are set only by publish_live_objects(); 0 otherwise.
     std::uint64_t subscriptions_active = 0;
     // The tracks the current session sends Objects of: those with a
     // subscription, and those a relay asked to be forwarded in its PUBLISH_OK

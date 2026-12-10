@@ -1171,6 +1171,9 @@ PublisherStats Publisher::stats() const {
     bool include_msf_timeline = false;
     std::shared_ptr<ActiveSession> active;
     std::shared_ptr<transport::LibmoqLiveHandle> libmoq_live;
+    // Read before the totals: a session adds to its totals first, so the
+    // per-track counts of one reading never exceed them.
+    auto tracks = counters_->tracks();
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         snapshot = stats_;
@@ -1213,7 +1216,7 @@ PublisherStats Publisher::stats() const {
         .connection_id = snapshot.connection_id,
         .namespace_accepted = namespace_accepted,
         .path_quality = path_quality,
-        .tracks = counters_->tracks(),
+        .tracks = std::move(tracks),
         .subscriptions_active = active && active->session ? counters_->active_subscriptions() : 0,
         .tracks_forwarding = active && active->session ? counters_->tracks_forwarding() : 0,
         .requests_rejected = counters_->rejections(),
