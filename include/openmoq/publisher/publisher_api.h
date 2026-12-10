@@ -153,12 +153,12 @@ struct PublisherConfig {
     // never share a subgroup stream, so one frame per group, the default,
     // opens a stream per frame (about 47 a second for 48 kHz AAC). A larger
     // value opens fewer streams, but a subscriber that joins mid-group waits
-    // for the next group. Each frame is written when it arrives; on the batch,
-    // live stdin and SRT paths the frame that fills a group also ends its
-    // stream, while publish_live_objects() (LL-DASH) ends it when the next
-    // group starts. Video groups are not
-    // affected: they still start at each independent frame. CMAF and LOCMAF
-    // refuse a value other than 1. CLI: --audio-group-frames.
+    // for the next group. Each frame is written when it arrives; on the live
+    // stdin and SRT paths the frame that fills a group also ends its stream,
+    // while publish_live_objects() (LL-DASH) ends it when the next group
+    // starts, and the batch path only plans objects and emits files. Video
+    // groups are not affected: they still start at each independent frame.
+    // CMAF and LOCMAF refuse a value other than 1. CLI: --audio-group-frames.
     std::uint32_t audio_group_frames = 1;
 };
 
