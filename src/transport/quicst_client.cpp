@@ -35,9 +35,10 @@ namespace {
 
 constexpr std::size_t kMediaAdmissionCapacity = 4ULL * 1024 * 1024;
 constexpr std::size_t kMaxReliablePendingBytes = 4ULL * 1024 * 1024;
-// Media handed to quicst per stream before it reports the stream drained. The
-// rest waits in PendingMediaQueue, where delivery timeouts can still drop it.
-constexpr std::size_t kUnsentPerStream = 256 * 1024;
+// Media handed to quicst and not yet sent, over all streams of a priority and
+// of every more urgent one. The rest waits in PendingMediaQueue, where it
+// counts against the admission budget and delivery timeouts can still drop it.
+constexpr std::size_t kUnsentLimit = 1024 * 1024;
 constexpr std::uint64_t kPeerStopErrorCode = 0x01;
 constexpr std::uint8_t kDefaultStreamPriority = 9;  // as picoquic
 constexpr auto kConnectTimeout = std::chrono::seconds(5);
@@ -57,6 +58,13 @@ std::uint32_t send_key(std::uint8_t priority, std::uint64_t stream_id) {
                                     ? static_cast<std::uint32_t>(std::min<std::uint64_t>(stream_id >> 2, 0xFFFFFF))
                                     : 0;
     return (static_cast<std::uint32_t>(priority) << 24) | order;
+}
+
+// Publisher gives WebTransport protocols as a structured-field list ("moqt-16"
+// in quotes, as picoquic sends it); quicst takes the plain names.
+std::string protocol_names(std::string value) {
+    std::erase_if(value, [](char c) { return c == '"' || c == ' '; });
+    return value;
 }
 
 std::optional<std::uint32_t> congestion_controller(const std::string& name) {
@@ -304,21 +312,21 @@ struct QuicstClient::Impl {
         return true;
     }
 
-    void feed_media(std::uint64_t stream_id, bool& wrote) {
-        for (;;) {
-            const std::size_t waiting = unsent[stream_id];
-            if (waiting >= kUnsentPerStream) {
-                return;
-            }
+    // Writes `stream_id`'s queued objects while less than kUnsentLimit, counting
+    // `ahead`, waits to be sent. Returns the bytes this stream now has waiting.
+    std::size_t feed_media(std::uint64_t stream_id, std::size_t ahead, bool& wrote) {
+        const auto found = unsent.find(stream_id);
+        std::size_t waiting = found == unsent.end() ? 0 : found->second;
+        while (ahead + waiting < kUnsentLimit) {
             const PendingMediaFront front = pending_media.inspect_front(stream_id, std::chrono::steady_clock::now());
             if (front.status == PendingMediaFrontStatus::kExpired) {
                 expire_stream(stream_id);
-                return;
+                return 0;
             }
             const PendingMediaWrite* write = front.write;
             if (write == nullptr) {
                 media_streams.erase(stream_id);
-                return;
+                break;
             }
             const auto applied = media_priority.find(stream_id);
             if (applied == media_priority.end() || applied->second != write->transport_priority) {
@@ -327,20 +335,21 @@ struct QuicstClient::Impl {
                 media_priority.insert_or_assign(stream_id, write->transport_priority);
             }
             const std::size_t remaining = write->bytes.size() - write->offset;
-            const std::size_t offered = std::min(remaining, kUnsentPerStream - waiting);
+            const std::size_t offered = std::min(remaining, kUnsentLimit - ahead - waiting);
             const bool fin = write->fin;
             std::int64_t count = 0;
             if (offered != 0) {
                 count = qs_stream_write(endpoint, conn, stream_id, write->bytes.data() + write->offset, offered);
                 if (count < 0) {
                     drop_media(stream_id);
-                    return;
+                    return 0;
                 }
                 if (count == 0) {
-                    return;
+                    break;
                 }
                 wrote = true;
-                unsent[stream_id] = waiting + static_cast<std::size_t>(count);
+                waiting += static_cast<std::size_t>(count);
+                unsent[stream_id] = waiting;
             }
             const bool completed = static_cast<std::size_t>(count) == remaining;
             pending_media.consume(stream_id, static_cast<std::size_t>(count));
@@ -350,8 +359,44 @@ struct QuicstClient::Impl {
                 wrote = true;
                 pending_media.clear_stream(stream_id);
                 media_streams.erase(stream_id);
-                return;
+                break;
             }
+        }
+        return waiting;
+    }
+
+    // The most urgent streams first, in opening order among equals.
+    void feed_all_media(bool& wrote) {
+        std::set<std::pair<std::uint8_t, std::uint64_t>> order;
+        const std::set<std::uint64_t> queued = media_streams;
+        for (const std::uint64_t stream_id : queued) {
+            // Media follows whatever was written reliably to the same stream.
+            if (reliable_writes.contains(stream_id)) {
+                continue;
+            }
+            const PendingMediaFront front = pending_media.inspect_front(stream_id, std::chrono::steady_clock::now());
+            if (front.status == PendingMediaFrontStatus::kExpired) {
+                expire_stream(stream_id);
+            } else if (front.write == nullptr) {
+                media_streams.erase(stream_id);
+            } else {
+                order.emplace(front.write->transport_priority, stream_id);
+            }
+        }
+        std::map<std::uint8_t, std::size_t> waiting;  // unsent bytes by priority
+        for (const auto& [stream_id, bytes] : unsent) {
+            const auto priority = media_priority.find(stream_id);
+            if (priority != media_priority.end() && !media_streams.contains(stream_id)) {
+                waiting[priority->second] += bytes;
+            }
+        }
+        std::size_t fed = 0;  // unsent bytes of the queued streams served so far
+        for (const auto& [priority, stream_id] : order) {
+            std::size_t ahead = fed;
+            for (auto it = waiting.begin(); it != waiting.end() && it->first <= priority; ++it) {
+                ahead += it->second;
+            }
+            fed += feed_media(stream_id, ahead, wrote);
         }
     }
 
@@ -370,16 +415,14 @@ struct QuicstClient::Impl {
         }
         pending_priorities.clear();
 
-        std::set<std::uint64_t> streams = media_streams;
+        std::vector<std::uint64_t> reliable;
         for (const auto& [stream_id, writes] : reliable_writes) {
-            streams.insert(stream_id);
+            reliable.push_back(stream_id);
         }
-        for (const std::uint64_t stream_id : streams) {
-            // Media follows whatever was written reliably to the same stream.
-            if (feed_reliable(stream_id, wrote) && media_streams.contains(stream_id)) {
-                feed_media(stream_id, wrote);
-            }
+        for (const std::uint64_t stream_id : reliable) {
+            static_cast<void>(feed_reliable(stream_id, wrote));
         }
+        feed_all_media(wrote);
 
         while (!pending_resets.empty()) {
             const auto [stream_id, code] = pending_resets.front();
@@ -614,9 +657,9 @@ TransportStatus QuicstClient::configure(const EndpointConfig& endpoint, const Tl
     state_ = ConnectionState::kIdle;
     impl_->webtransport = endpoint.transport == TransportKind::kWebTransport;
     // Publisher preserves the MOQT profile here even with an ALPN override.
-    const std::string& protocol = endpoint.application_protocol.empty() && !impl_->webtransport
-                                      ? endpoint.alpn
-                                      : endpoint.application_protocol;
+    const std::string protocol = protocol_names(endpoint.application_protocol.empty() && !impl_->webtransport
+                                                    ? endpoint.alpn
+                                                    : endpoint.application_protocol);
     for (const auto draft : {DraftVersion::kDraft16, DraftVersion::kDraft17, DraftVersion::kDraft18,
                              DraftVersion::kDraft21, DraftVersion::kDraft22, DraftVersion::kDraft23}) {
         if (protocol == default_alpn(draft)) {
@@ -686,12 +729,11 @@ TransportStatus QuicstClient::connect() {
     impl_->waker = qs_waker_new(impl_->endpoint);
 
     const std::string& server_name = endpoint_->sni.empty() ? endpoint_->host : endpoint_->sni;
+    const std::string offered = protocol_names(endpoint_->application_protocol);
     impl_->conn =
         impl_->webtransport
             ? qs_wt_connect(impl_->endpoint, address.peer.c_str(), server_name.c_str(), endpoint_->path.c_str(),
-                            nullptr,
-                            endpoint_->application_protocol.empty() ? nullptr
-                                                                    : endpoint_->application_protocol.c_str())
+                            nullptr, offered.empty() ? nullptr : offered.c_str())
             : qs_connect(impl_->endpoint, address.peer.c_str(), server_name.c_str());
     if (impl_->conn == 0) {
         return failed("failed to start quicst connection: " + last_error(impl_->endpoint),

@@ -92,9 +92,26 @@ public:
 
     std::uint64_t close_code() const { return close_code_; }
 
+    // A paused server neither reads nor acknowledges.
+    void pause(bool paused) { paused_ = paused; }
+
+    std::size_t total_bytes() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::size_t total = 0;
+        for (const auto& [id, stream] : streams_) {
+            total += stream.bytes.size();
+        }
+        return total;
+    }
+
     std::string path() {
         std::lock_guard<std::mutex> lock(mutex_);
         return path_;
+    }
+
+    std::string offered() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return offered_;
     }
 
 private:
@@ -147,6 +164,10 @@ private:
 
     void run() {
         while (!stop_) {
+            if (paused_) {
+                std::this_thread::sleep_for(2ms);
+                continue;
+            }
             qs_poll(endpoint_, 5);
             qs_event event;
             while (qs_next_event(endpoint_, &event) == 1) {
@@ -156,6 +177,11 @@ private:
                     {
                         std::lock_guard<std::mutex> lock(mutex_);
                         path_ = text;
+                    }
+                    qs_wt_get(endpoint_, event.conn, QS_WT_OFFERED, text, sizeof text);
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        offered_ = text;
                     }
                     qs_wt_accept(endpoint_, event.conn, nullptr);
                 } else if (event.kind == QS_EV_STREAM_READABLE) {
@@ -175,11 +201,13 @@ private:
     std::uint16_t port_ = 0;
     std::thread thread_;
     std::atomic<bool> stop_{false};
+    std::atomic<bool> paused_{false};
     std::atomic<std::uint64_t> close_code_{~0ULL};
     std::mutex mutex_;
     std::map<std::uint64_t, ServerStream> streams_;
     std::map<std::uint64_t, std::uint64_t> resets_;
     std::string path_;
+    std::string offered_;
 };
 
 EndpointConfig endpoint_for(bool webtransport, std::uint16_t port) {
@@ -189,7 +217,8 @@ EndpointConfig endpoint_for(bool webtransport, std::uint16_t port) {
     endpoint.sni = "test.example.com";  // the name in tests/certs/rsa
     endpoint.port = port;
     endpoint.alpn = webtransport ? "h3" : "moqt-18";
-    endpoint.application_protocol = "moqt-18";
+    // As Publisher sets it: quoted, the structured-field form, for WebTransport.
+    endpoint.application_protocol = webtransport ? "\"moqt-18\"" : "moqt-18";
     endpoint.path = "/moq";
     return endpoint;
 }
@@ -242,6 +271,8 @@ void test_streams(bool webtransport) {
     CHECK(client.state() == ConnectionState::kConnected, "state after connect");
     CHECK(!client.connection_id().empty(), "connection id");
     CHECK(!webtransport || server.path() == "/moq", "CONNECT path: " + server.path());
+
+    CHECK(!webtransport || server.offered() == "moqt-18", "offered protocol: " + server.offered());
 
     // A bidirectional stream, echoed, with FIN both ways.
     std::uint64_t control = 0;
@@ -342,6 +373,38 @@ void test_streams(bool webtransport) {
     CHECK(eventually([&] { return server.close_code() == 0; }), "server saw the close");
 }
 
+// A relay that stops reading must push back on the session however many
+// streams it spreads the objects over, or delivery timeouts have nothing left
+// to drop and memory grows without bound.
+void test_backpressure(bool webtransport) {
+    EchoServer server(webtransport);
+    QuicstClient client;
+    client.configure(endpoint_for(webtransport, server.port()), trusting_test_ca());
+    CHECK(client.connect().ok, "connect");
+    constexpr std::size_t kObject = 100'000;
+    std::vector<std::uint64_t> streams(120);
+    for (std::uint64_t& stream : streams) {
+        CHECK(client.open_stream(StreamDirection::kUnidirectional, stream).ok, "open");
+    }
+    server.pause(true);
+    const std::string payload(kObject, 'p');
+    std::size_t accepted = 0;
+    for (const std::uint64_t stream : streams) {
+        const auto result = client.try_write_object(stream, view(payload), true, {});
+        if (result.disposition != ObjectWriteDisposition::kAccepted) {
+            CHECK(result.disposition == ObjectWriteDisposition::kWouldBlock, "would block: " + result.message);
+            break;
+        }
+        ++accepted;
+        std::this_thread::sleep_for(3ms);
+    }
+    // The 4 MiB admission budget, plus what may be on its way.
+    CHECK(accepted * kObject < 7'000'000, "admitted while the relay is stalled: " + std::to_string(accepted));
+    server.pause(false);
+    CHECK(eventually([&] { return server.total_bytes() == accepted * kObject; }), "all admitted data arrives");
+    CHECK(client.close(0).ok, "close");
+}
+
 void test_peer_close(bool webtransport) {
     EchoServer server(webtransport);
     QuicstClient client;
@@ -394,6 +457,7 @@ int main() {
     for (const bool webtransport : {false, true}) {
         std::cerr << (webtransport ? "== webtransport\n" : "== raw\n");
         test_streams(webtransport);
+        test_backpressure(webtransport);
         test_peer_close(webtransport);
         test_certificate_failure(webtransport);
     }
