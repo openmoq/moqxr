@@ -61,9 +61,10 @@ option(OPENMOQ_LIBMOQ_ENABLE_MSQUIC "Build libmoq's MsQuic adapter for --libmoq-
 set(OPENMOQ_MSQUIC_ROOT "" CACHE PATH
     "msquic checkout with a built library, for OPENMOQ_LIBMOQ_ENABLE_MSQUIC (empty: installed package)")
 
-# Same for libmoq's quicst adapter (raw QUIC only): the sans-I/O quicst engine
-# through its C API. It shares OPENMOQ_QUICST_ROOT with OPENMOQ_ENABLE_QUICST,
-# but needs a quicst checkout (not an unpacked release); the cdylib is
+# Same for libmoq's quicst adapter (raw QUIC and WebTransport): the sans-I/O
+# quicst engine through its C API. It shares OPENMOQ_QUICST_ROOT with
+# OPENMOQ_ENABLE_QUICST, but needs a quicst checkout (not an unpacked release);
+# the cdylib is
 # built there with cargo (needs a Rust toolchain) if it is not already.
 option(OPENMOQ_LIBMOQ_ENABLE_QUICST "Build libmoq's quicst adapter for --libmoq-backend quicst" OFF)
 
@@ -1180,6 +1181,10 @@ if(OPENMOQ_BUILD_TESTS)
         )
         target_compile_definitions(openmoq-publisher-libmoq-translation-tests PRIVATE OPENMOQ_HAS_LIBMOQ=1)
         target_link_libraries(openmoq-publisher-libmoq-translation-tests PRIVATE openmoq_publisher_lib moq::service)
+        if(OPENMOQ_HAS_LIBMOQ_QUICST)
+            target_compile_definitions(openmoq-publisher-libmoq-translation-tests PRIVATE
+                OPENMOQ_HAS_LIBMOQ_QUICST=1)
+        endif()
         add_test(NAME openmoq-publisher-libmoq-translation-tests COMMAND openmoq-publisher-libmoq-translation-tests)
 
         add_executable(openmoq-publisher-libmoq-auth-dpop-tests
