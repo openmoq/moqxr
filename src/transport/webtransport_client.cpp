@@ -2,8 +2,8 @@
 
 #include "openmoq/publisher/transport/moqt_control_messages.h"
 
+#include "close_drain_tracker.h"
 #include "pending_media_queue.h"
-#include "picoquic_close_drain.h"
 
 #include <algorithm>
 #include <array>
@@ -25,6 +25,8 @@
 #include <vector>
 
 #ifdef OPENMOQ_HAS_PICOQUIC
+#include "picoquic_close_drain.h"
+
 #include <picoquic.h>
 #include <picoquic_packet_loop.h>
 #include <picoquic_utils.h>
