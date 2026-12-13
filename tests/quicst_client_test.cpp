@@ -6,6 +6,7 @@
 //   "push!"  open a unidirectional stream to the client, send "pushed", FIN
 //   "stop!"  send STOP_SENDING with code 5 on that stream
 //   "reset!" reset the server's side of that stream with code 7
+//   "hold!"  stop reading that stream, so that its flow control window fills
 //   "close!" close the session with code 0x18 and the reason "token expired"
 
 #include "openmoq/publisher/transport/quicst_client.h"
@@ -49,7 +50,7 @@ struct ServerStream {
 
 class EchoServer {
 public:
-    explicit EchoServer(bool webtransport) : webtransport_(webtransport) {
+    explicit EchoServer(bool webtransport, std::uint64_t max_streams_uni = 0) : webtransport_(webtransport) {
         qs_config config;
         qs_config_default(&config);
         config.alpn = webtransport ? "h3" : "moqt-18";
@@ -58,6 +59,10 @@ public:
         config.cert_path = cert.c_str();
         config.key_path = key.c_str();
         config.enable_webtransport = webtransport ? 1 : 0;
+        config.initial_max_stream_data = 256 * 1024;
+        if (max_streams_uni != 0) {
+            config.max_streams_uni = max_streams_uni;
+        }
         char error[256] = "";
         endpoint_ = qs_endpoint_new(&config, 1, error, sizeof error);
         if (endpoint_ == nullptr || qs_bind(endpoint_, "127.0.0.1:0") != 0) {
@@ -123,6 +128,12 @@ private:
     void read(std::uint64_t conn, std::uint64_t id) {
         std::uint8_t buffer[16384];
         for (;;) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (streams_[id].bytes.starts_with("hold!")) {
+                    return;
+                }
+            }
             int fin = 0;
             const std::int64_t count = qs_stream_read(endpoint_, conn, id, buffer, sizeof buffer, &fin);
             if (count < 0 || (count == 0 && fin == 0)) {
@@ -311,6 +322,17 @@ void test_streams(bool webtransport) {
     CHECK(eventually([&] { return server.stream(media).fin; }), "media fin");
     CHECK(server.stream(media).bytes == expected, "media bytes");
 
+    // A plain write queued behind objects on their stream stays behind them.
+    std::uint64_t ordered = 0;
+    CHECK(client.open_stream(StreamDirection::kUnidirectional, ordered).ok, "open ordered");
+    const std::string object(1'000'000, 'm');
+    CHECK(client.try_write_object(ordered, view(object), false, {}).disposition == ObjectWriteDisposition::kAccepted,
+          "admit ordered");
+    CHECK(client.write_stream(ordered, view("end"), true).ok, "write after object");
+    CHECK(eventually([&] { return server.stream(ordered).fin; }), "ordered fin");
+    CHECK(server.stream(ordered).bytes == object + "end",
+          "object then write: " + std::to_string(server.stream(ordered).bytes.size()));
+
     // Our reset carries our code.
     std::uint64_t cancelled = 0;
     CHECK(client.open_stream(StreamDirection::kUnidirectional, cancelled).ok, "open for reset");
@@ -405,6 +427,101 @@ void test_backpressure(bool webtransport) {
     CHECK(client.close(0).ok, "close");
 }
 
+// A stream the relay stops reading must not hold up the other streams.
+void test_stalled_stream(bool webtransport) {
+    EchoServer server(webtransport);
+    QuicstClient client;
+    client.configure(endpoint_for(webtransport, server.port()), trusting_test_ca());
+    CHECK(client.connect().ok, "connect");
+    std::uint64_t held = 0;
+    std::uint64_t other = 0;
+    CHECK(client.open_stream(StreamDirection::kUnidirectional, held).ok, "open held");
+    CHECK(client.open_stream(StreamDirection::kUnidirectional, other).ok, "open other");
+    ObjectWriteOptions urgent;
+    urgent.transport_priority = 100;
+    ObjectWriteOptions later;
+    later.transport_priority = 200;
+    const std::string stuck = "hold!" + std::string(2'000'000, 'h');
+    CHECK(client.try_write_object(held, view(stuck), false, urgent).disposition == ObjectWriteDisposition::kAccepted,
+          "admit held");
+    std::this_thread::sleep_for(200ms);
+    CHECK(client.try_write_object(other, view(std::string(1000, 'o')), true, later).disposition ==
+              ObjectWriteDisposition::kAccepted,
+          "admit other");
+    CHECK(eventually([&] { return server.stream(other).fin; }), "a less urgent stream still gets through");
+    client.note_delivery_timeout(200ms);
+    CHECK(client.close(0).ok, "close");
+}
+
+// At the relay's stream limit, opening does not block or fail: the stream's
+// data goes out once the relay allows it, as with picoquic.
+void test_stream_limit(bool webtransport) {
+    // HTTP/3 takes three unidirectional streams of its own.
+    EchoServer server(webtransport, webtransport ? 7 : 4);
+    QuicstClient client;
+    client.configure(endpoint_for(webtransport, server.port()), trusting_test_ca());
+    CHECK(client.connect().ok, "connect");
+    std::vector<std::uint64_t> streams(10);
+    for (std::size_t index = 0; index < streams.size(); ++index) {
+        const auto started = std::chrono::steady_clock::now();
+        const TransportStatus opened = client.open_stream(StreamDirection::kUnidirectional, streams[index]);
+        CHECK(opened.ok, "open past the limit: " + opened.message);
+        CHECK(std::chrono::steady_clock::now() - started < 1s, "open must not block");
+        if (!opened.ok) {
+            return;
+        }
+        const std::string data = "stream " + std::to_string(index);
+        if (index % 2 == 0) {
+            CHECK(client.write_stream(streams[index], view(data), false).ok, "write");
+        } else {
+            CHECK(client.try_write_object(streams[index], view(data), false, {}).disposition ==
+                      ObjectWriteDisposition::kAccepted,
+                  "admit");
+        }
+    }
+    // A bidirectional stream is not held up behind the waiting ones.
+    std::uint64_t control = 0;
+    CHECK(client.open_stream(StreamDirection::kBidirectional, control).ok, "open bidi at the uni limit");
+    CHECK(client.write_stream(control, view("still here"), false).ok, "write bidi");
+    bool fin = false;
+    CHECK(read_all(client, control, 10, fin) == "still here", "bidi echo");
+    for (const std::uint64_t stream : streams) {
+        CHECK(client.write_stream(stream, {}, true).ok, "finish");
+    }
+    for (std::size_t index = 0; index < streams.size(); ++index) {
+        CHECK(eventually([&] { return server.stream(streams[index]).fin; }),
+              "stream " + std::to_string(index) + " arrives");
+        CHECK(server.stream(streams[index]).bytes == "stream " + std::to_string(index), "under its own id");
+    }
+    CHECK(client.close(0).ok, "close");
+}
+
+// close() releases a waiting read at once, not when the drain ends.
+void test_close_wakes_readers(bool webtransport) {
+    EchoServer server(webtransport);
+    QuicstClient client;
+    client.configure(endpoint_for(webtransport, server.port()), trusting_test_ca());
+    CHECK(client.connect().ok, "connect");
+    std::uint64_t control = 0;
+    CHECK(client.open_stream(StreamDirection::kBidirectional, control).ok, "open");
+    server.pause(true);
+    std::this_thread::sleep_for(50ms);  // past any poll the server was in
+    CHECK(client.write_stream(control, view("unacknowledged"), false).ok, "write");
+    client.note_delivery_timeout(3000ms);
+    std::chrono::steady_clock::time_point returned{};
+    std::thread reader([&] {
+        std::vector<std::uint8_t> bytes;
+        bool fin = false;
+        static_cast<void>(client.read_stream(control, bytes, fin, 20000ms));
+        returned = std::chrono::steady_clock::now();
+    });
+    std::this_thread::sleep_for(100ms);
+    const auto closing = std::chrono::steady_clock::now();
+    CHECK(client.close(0).ok, "close");
+    reader.join();
+    CHECK(returned - closing < 1s, "read released by close");
+}
+
 void test_peer_close(bool webtransport) {
     EchoServer server(webtransport);
     QuicstClient client;
@@ -458,6 +575,9 @@ int main() {
         std::cerr << (webtransport ? "== webtransport\n" : "== raw\n");
         test_streams(webtransport);
         test_backpressure(webtransport);
+        test_stalled_stream(webtransport);
+        test_stream_limit(webtransport);
+        test_close_wakes_readers(webtransport);
         test_peer_close(webtransport);
         test_certificate_failure(webtransport);
     }

@@ -35,16 +35,21 @@ namespace {
 
 constexpr std::size_t kMediaAdmissionCapacity = 4ULL * 1024 * 1024;
 constexpr std::size_t kMaxReliablePendingBytes = 4ULL * 1024 * 1024;
-// Media handed to quicst and not yet sent, over all streams of a priority and
-// of every more urgent one. The rest waits in PendingMediaQueue, where it
+// Media handed to quicst and not yet sent: per stream, so that a stream the
+// relay has stopped reading holds up no other, and over all streams of a
+// priority and of every more urgent one. The rest waits in PendingMediaQueue, where it
 // counts against the admission budget and delivery timeouts can still drop it.
-constexpr std::size_t kUnsentLimit = 1024 * 1024;
+constexpr std::size_t kUnsentPerStream = 128 * 1024;
+constexpr std::size_t kUnsentLimit = 2 * 1024 * 1024;
 constexpr std::uint64_t kPeerStopErrorCode = 0x01;
 constexpr std::uint8_t kDefaultStreamPriority = 9;  // as picoquic
 constexpr auto kConnectTimeout = std::chrono::seconds(5);
 constexpr auto kOpenTimeout = std::chrono::seconds(10);
 constexpr auto kCloseFlushTimeout = std::chrono::milliseconds(500);
 constexpr int kIdleWaitMs = 10;
+// How long sending or receiving may keep failing (a network outage, say)
+// before the connection is given up, unless an idle timeout is configured.
+constexpr std::uint32_t kIoFailureLimitMs = 30'000;
 // A WebTransport peer that closes the session resets its streams just before
 // the close arrives. A read that would report only the reset waits this long
 // for it, so that the caller sees why the session ended.
@@ -128,6 +133,7 @@ struct QuicstClient::Impl {
         std::vector<std::uint8_t> bytes;
         std::size_t offset = 0;
         bool fin = false;
+        bool after_media = false;  // queued behind objects on its stream
     };
 
     struct PendingOpen {
@@ -155,8 +161,14 @@ struct QuicstClient::Impl {
     std::uint64_t conn = 0;
     bool webtransport = false;
     DraftVersion datagram_draft = DraftVersion::kDraft14;
+    std::chrono::milliseconds io_failure_limit{kIoFailureLimitMs};
 
     std::deque<std::shared_ptr<PendingOpen>> pending_opens;
+    // Per direction (bidirectional first): the id the next open gets, and the
+    // ids already given out that wait for the peer to allow more streams.
+    std::optional<std::uint64_t> next_id[2];
+    std::deque<std::uint64_t> awaiting_open[2];
+    std::set<std::uint64_t> unopened;
     std::map<std::uint64_t, std::deque<ReliableWrite>> reliable_writes;
     std::size_t reliable_bytes = 0;
     std::map<std::uint64_t, std::uint8_t> pending_priorities;
@@ -257,24 +269,55 @@ struct QuicstClient::Impl {
 
     // ---- I/O thread -----------------------------------------------------------------------
 
+    void set_default_priority(std::uint64_t stream_id) {
+        qs_stream_set_priority(endpoint, conn, stream_id, send_key(kDefaultStreamPriority, stream_id));
+    }
+
+    // As with picoquic, opening at the peer's stream limit does not block: the
+    // id is handed out and what is written to it waits for the stream.
     void apply_opens() {
-        while (!pending_opens.empty()) {
-            const std::shared_ptr<PendingOpen> open = pending_opens.front();
-            const int bidi = open->direction == StreamDirection::kBidirectional ? 1 : 0;
-            const int result = qs_stream_open(endpoint, conn, bidi, &open->stream_id);
-            if (result == QS_ERR_AGAIN) {
-                return;  // the peer's stream limit: try again after it moves
+        for (int direction = 0; direction < 2; ++direction) {
+            std::deque<std::uint64_t>& waiting = awaiting_open[direction];
+            while (!waiting.empty()) {
+                std::uint64_t stream_id = 0;
+                const int result = qs_stream_open(endpoint, conn, direction == 0 ? 1 : 0, &stream_id);
+                if (result == QS_ERR_AGAIN) {
+                    break;
+                }
+                if (result != QS_OK || stream_id != waiting.front()) {
+                    fail("quicst failed to open a promised stream: " + last_error(endpoint));
+                    return;
+                }
+                set_default_priority(stream_id);
+                unopened.erase(stream_id);
+                waiting.pop_front();
+            }
+        }
+        std::erase_if(pending_opens, [this](const std::shared_ptr<PendingOpen>& open) {
+            const int direction = open->direction == StreamDirection::kBidirectional ? 0 : 1;
+            std::optional<std::uint64_t>& next = next_id[direction];
+            int result = QS_ERR_AGAIN;
+            if (awaiting_open[direction].empty()) {
+                result = qs_stream_open(endpoint, conn, direction == 0 ? 1 : 0, &open->stream_id);
             }
             if (result == QS_OK) {
-                qs_stream_set_priority(endpoint, conn, open->stream_id,
-                                       send_key(kDefaultStreamPriority, open->stream_id));
+                set_default_priority(open->stream_id);
+                next = open->stream_id + 4;
+            } else if (result == QS_ERR_AGAIN) {
+                if (!next.has_value()) {
+                    return false;  // no id to promise yet: keep waiting
+                }
+                open->stream_id = *next;
+                next = *next + 4;
+                awaiting_open[direction].push_back(open->stream_id);
+                unopened.insert(open->stream_id);
             } else {
                 open->error = "quicst failed to open a stream: " + last_error(endpoint);
             }
             open->done = true;
-            pending_opens.pop_front();
             condition.notify_all();
-        }
+            return true;
+        });
     }
 
     // Returns false when quicst takes no more of this stream for now.
@@ -286,6 +329,9 @@ struct QuicstClient::Impl {
         std::deque<ReliableWrite>& writes = it->second;
         while (!writes.empty()) {
             ReliableWrite& write = writes.front();
+            if (write.after_media && media_streams.contains(stream_id)) {
+                return true;  // the objects go first
+            }
             const std::size_t remaining = write.bytes.size() - write.offset;
             if (remaining != 0) {
                 const std::int64_t count =
@@ -317,7 +363,7 @@ struct QuicstClient::Impl {
     std::size_t feed_media(std::uint64_t stream_id, std::size_t ahead, bool& wrote) {
         const auto found = unsent.find(stream_id);
         std::size_t waiting = found == unsent.end() ? 0 : found->second;
-        while (ahead + waiting < kUnsentLimit) {
+        while (waiting < kUnsentPerStream && ahead + waiting < kUnsentLimit) {
             const PendingMediaFront front = pending_media.inspect_front(stream_id, std::chrono::steady_clock::now());
             if (front.status == PendingMediaFrontStatus::kExpired) {
                 expire_stream(stream_id);
@@ -335,7 +381,7 @@ struct QuicstClient::Impl {
                 media_priority.insert_or_assign(stream_id, write->transport_priority);
             }
             const std::size_t remaining = write->bytes.size() - write->offset;
-            const std::size_t offered = std::min(remaining, kUnsentLimit - ahead - waiting);
+            const std::size_t offered = std::min({remaining, kUnsentPerStream - waiting, kUnsentLimit - ahead - waiting});
             const bool fin = write->fin;
             std::int64_t count = 0;
             if (offered != 0) {
@@ -370,8 +416,17 @@ struct QuicstClient::Impl {
         std::set<std::pair<std::uint8_t, std::uint64_t>> order;
         const std::set<std::uint64_t> queued = media_streams;
         for (const std::uint64_t stream_id : queued) {
-            // Media follows whatever was written reliably to the same stream.
-            if (reliable_writes.contains(stream_id)) {
+            // Objects and plain writes to one stream keep the order they were given in.
+            const auto reliable = reliable_writes.find(stream_id);
+            if (reliable != reliable_writes.end() && !reliable->second.front().after_media) {
+                continue;
+            }
+            if (unopened.contains(stream_id)) {
+                // Its deadline still runs.
+                if (pending_media.inspect_front(stream_id, std::chrono::steady_clock::now()).status ==
+                    PendingMediaFrontStatus::kExpired) {
+                    expire_stream(stream_id);
+                }
                 continue;
             }
             const PendingMediaFront front = pending_media.inspect_front(stream_id, std::chrono::steady_clock::now());
@@ -409,27 +464,34 @@ struct QuicstClient::Impl {
         for (const DeliveryTimeoutReset& reset : subgroup_deadlines.take_expired(now)) {
             expire_stream(reset.stream_id);
         }
-        for (const auto& [stream_id, priority] : pending_priorities) {
+        std::erase_if(pending_priorities, [this](const auto& entry) {
+            if (unopened.contains(entry.first)) {
+                return false;
+            }
             // Fails only for a stream that is gone: nothing left to prioritize.
-            qs_stream_set_priority(endpoint, conn, stream_id, send_key(priority, stream_id));
-        }
-        pending_priorities.clear();
+            qs_stream_set_priority(endpoint, conn, entry.first, send_key(entry.second, entry.first));
+            return true;
+        });
 
         std::vector<std::uint64_t> reliable;
         for (const auto& [stream_id, writes] : reliable_writes) {
-            reliable.push_back(stream_id);
+            if (!unopened.contains(stream_id)) {
+                reliable.push_back(stream_id);
+            }
         }
         for (const std::uint64_t stream_id : reliable) {
             static_cast<void>(feed_reliable(stream_id, wrote));
         }
         feed_all_media(wrote);
 
-        while (!pending_resets.empty()) {
-            const auto [stream_id, code] = pending_resets.front();
-            pending_resets.pop_front();
-            qs_stream_reset(endpoint, conn, stream_id, code);
+        std::erase_if(pending_resets, [this, &wrote](const auto& reset) {
+            if (unopened.contains(reset.first)) {
+                return false;
+            }
+            qs_stream_reset(endpoint, conn, reset.first, reset.second);
             wrote = true;
-        }
+            return true;
+        });
 
         if (close_requested && !close_sent && connected && !disconnected) {
             const bool queued = !reliable_writes.empty() || !media_streams.empty() || !pending_resets.empty();
@@ -545,6 +607,11 @@ struct QuicstClient::Impl {
                 }
                 connected = true;
                 break;
+            case QS_EV_STREAM_OPENED:
+                if ((event.stream & 0x2) == 0) {
+                    set_default_priority(event.stream);  // our replies go on it
+                }
+                return;
             case QS_EV_STREAM_READABLE:
                 on_readable(event.stream);
                 return;
@@ -608,6 +675,7 @@ struct QuicstClient::Impl {
 
     void run() {
         std::unique_lock<std::mutex> lock(mutex);
+        std::optional<std::chrono::steady_clock::time_point> failing_since;
         for (;;) {
             const bool wrote = apply();
             if (close_requested) {
@@ -622,8 +690,16 @@ struct QuicstClient::Impl {
             }
             lock.unlock();
             const int polled = qs_poll(endpoint, wrote ? 0 : kIdleWaitMs);
-            lock.lock();
             if (polled < 0) {
+                // QUIC retransmits what was lost; do not spin meanwhile.
+                std::this_thread::sleep_for(std::chrono::milliseconds(kIdleWaitMs));
+            }
+            lock.lock();
+            if (polled >= 0) {
+                failing_since.reset();
+            } else if (!failing_since) {
+                failing_since = std::chrono::steady_clock::now();
+            } else if (std::chrono::steady_clock::now() - *failing_since >= io_failure_limit) {
                 fail("quicst I/O failed: " + last_error(endpoint));
                 break;
             }
@@ -713,6 +789,7 @@ TransportStatus QuicstClient::connect() {
     config.report_drained = 1;
     if (endpoint_->idle_timeout_ms > 0) {
         config.idle_timeout_ms = endpoint_->idle_timeout_ms;
+        impl_->io_failure_limit = std::chrono::milliseconds(endpoint_->idle_timeout_ms);
     }
     // A publisher waiting for a SUBSCRIBE sends nothing else to keep the
     // connection open.
@@ -784,10 +861,12 @@ TransportStatus QuicstClient::open_stream(StreamDirection direction, std::uint64
     }
     impl_->pending_opens.push_back(open);
     impl_->wake();
-    impl_->condition.wait_for(lock, kOpenTimeout, [&] { return open->done || impl_->unusable(); });
+    impl_->condition.wait_for(lock, kOpenTimeout,
+                              [&] { return open->done || impl_->unusable() || impl_->close_requested; });
     if (!open->done) {
         std::erase(impl_->pending_opens, open);
-        return TransportStatus::failure(impl_->unusable() ? impl_->closed_message()
+        return TransportStatus::failure(impl_->unusable() || impl_->close_requested
+                                            ? impl_->closed_message()
                                                           : "timed out waiting for the peer's stream limit");
     }
     if (!open->error.empty()) {
@@ -805,13 +884,16 @@ TransportStatus QuicstClient::write_stream(std::uint64_t stream_id,
     }
     std::unique_lock<std::mutex> lock(impl_->mutex);
     impl_->condition.wait_for(lock, std::chrono::seconds(30), [&] {
-        return impl_->unusable() || impl_->reliable_bytes < kMaxReliablePendingBytes;
+        return impl_->unusable() || impl_->close_requested || impl_->reliable_bytes < kMaxReliablePendingBytes;
     });
     if (impl_->unusable()) {
         return TransportStatus::failure(impl_->closed_message());
     }
     impl_->reliable_writes[stream_id].push_back(
-        {.bytes = std::vector<std::uint8_t>(bytes.begin(), bytes.end()), .offset = 0, .fin = fin});
+        {.bytes = std::vector<std::uint8_t>(bytes.begin(), bytes.end()),
+         .offset = 0,
+         .fin = fin,
+         .after_media = impl_->media_streams.contains(stream_id)});
     impl_->reliable_bytes += bytes.size();
     impl_->wake();
     return TransportStatus::success();
@@ -1014,6 +1096,7 @@ TransportStatus QuicstClient::close(std::uint64_t application_error_code) {
             impl_->close_error_code = application_error_code;
             impl_->close_drain.arm();
             impl_->wake();
+            impl_->condition.notify_all();
         }
         impl_->io_thread.join();
         std::lock_guard<std::mutex> lock(impl_->mutex);
