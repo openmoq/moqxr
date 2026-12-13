@@ -802,6 +802,19 @@ TransportStatus connect_and_attach(const PublisherConfig& config,
             ep_cfg.backend = MOQ_TRANSPORT_BACKEND_MSQUIC;
             break;
 #endif
+        case LibmoqBackend::kQuicst:
+#ifndef OPENMOQ_HAS_LIBMOQ_QUICST
+            return TransportStatus::failure(
+                "--libmoq-backend quicst needs a build with OPENMOQ_LIBMOQ_ENABLE_QUICST=ON");
+#else
+            if (endpoint.transport == TransportKind::kWebTransport) {
+                return TransportStatus::failure(
+                    "--libmoq-backend quicst is raw QUIC only (libmoq's quicst adapter has no "
+                    "WebTransport facade); use --transport raw or a moqt:// endpoint");
+            }
+            ep_cfg.backend = MOQ_TRANSPORT_BACKEND_QUICST;
+            break;
+#endif
     }
     moq_version_t versions[1] = {version};
     ep_cfg.versions.struct_size = sizeof(ep_cfg.versions);
