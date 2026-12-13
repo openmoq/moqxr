@@ -14,7 +14,7 @@ It packages file and live media for Media over QUIC Transport (MOQT), builds MSF
 - Detects and signals existing CMAF CENC content protection for batch input, live fragmented MP4 on stdin, and CTE LL-DASH ingest. It does not encrypt or decrypt media.
 - Emits catalog, initialization, media, probe, and publish-plan files for local inspection.
 - Publishes with the main CLI's supported MOQT draft profiles: draft 16, draft 18, draft 21, draft 22 (default), and draft 23.
-- Publishes over Raw QUIC or WebTransport when picoquic and picotls are available.
+- Publishes over Raw QUIC or WebTransport when picoquic and picotls are available, or through [quicst](docs/build.md#build-with-quicst) without them.
 - Accepts live fragmented MP4 from stdin, MPEG-TS over SRT when libsrt is available, and CMAF over HTTP/1.1 CTE LL-DASH ingest (chunked or fixed-length requests).
 - Parses MSF URLs with `--url` and prints the catalog discovery URL with `--print-msf-urls`.
 - Supports ordered relay failover with repeated `--endpoint` options and configurable same-endpoint retries with `--retry`.

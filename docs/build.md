@@ -168,6 +168,27 @@ With `OPENMOQ_INSTALL_DEVELOPMENT=ON`, the installed static Publisher library
 does not bundle picoquic or picotls in this mode; consumers link the installed
 picoquic package (which brings its picotls) together with OpenSSL.
 
+## Build with quicst
+
+[quicst](https://github.com/mondain/quicst) is a second transport for Raw QUIC and WebTransport. It needs no picoquic, picotls or moq5. OpenSSL is still required, for authorization and content protection.
+
+Unpack a quicst release (0.2.0 or later), or build a source checkout with `cargo build --release -p quic-capi`, then point the build at it:
+
+```sh
+cmake -S . -B build -DOPENMOQ_ENABLE_QUICST=ON -DOPENMOQ_QUICST_ROOT=/path/to/quicst \
+      -DOPENMOQ_ENABLE_PICOQUIC=OFF
+cmake --build build
+```
+
+Leave `OPENMOQ_ENABLE_PICOQUIC` on to build both and choose at run time with `--quic-stack picoquic|quicst`; picoquic is then the default. Asking for quicst also bypasses the moq5 publish route. The publisher links the quicst shared library, which must be present at run time.
+
+Differences from the picoquic transport:
+
+- WebTransport speaks drafts 16 and 17 and requires the relay to send the `reset_stream_at` transport parameter. `--webtransport-allow-missing-reset-stream-at` has no effect. moqx releases 0.3.6 and later send it.
+- `--cc-algo` accepts `newreno` (default), `cubic` and `bbr`.
+- Path quality reports no timer or spurious loss counts, and its minimum round-trip time is the smallest smoothed value seen.
+- Tested on Linux x86_64. macOS and Windows builds have not been tried.
+
 ## Windows Additional Requirements
 
 picotls requires both `pkg-config` and OpenSSL headers and libraries. On Windows, install both and tell CMake where OpenSSL is:
