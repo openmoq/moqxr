@@ -77,6 +77,8 @@ struct PublisherConfig {
     bool loop = false;
     // QUIC stack for the libmoq publish route (see transport::LibmoqBackend).
     transport::LibmoqBackend libmoq_backend = transport::LibmoqBackend::kAuto;
+    // QUIC library for the MoqtSession publish path (see transport::QuicStack).
+    transport::QuicStack quic_stack = transport::QuicStack::kAuto;
     // This publisher is live, or simulating live, unless explicitly told
     // otherwise. VOD semantics are never inferred from the input.
     bool vod = false;
@@ -327,7 +329,7 @@ private:
         std::string last_error;
     };
 
-    static TransportFactory default_transport_factory();
+    static TransportFactory default_transport_factory(transport::QuicStack stack = transport::QuicStack::kAuto);
     transport::EndpointConfig resolve_endpoint(const transport::EndpointConfig& endpoint,
                                                bool endpoint_alpn_overridden) const;
     bool set_active_session(std::shared_ptr<ActiveSession> active,

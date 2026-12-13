@@ -293,6 +293,7 @@ int main(int argc, char** argv) {
             .paced = options.paced,
             .loop = options.loop,
             .libmoq_backend = options.libmoq_backend,
+            .quic_stack = options.quic_stack,
             .vod = options.vod,
             .drm_systems = options.drm_systems,
             .catalog_republish_interval = options.catalog_republish_interval,

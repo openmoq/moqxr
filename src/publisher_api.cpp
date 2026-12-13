@@ -7,6 +7,9 @@
 #include "openmoq/publisher/mp4_box.h"
 #include "openmoq/publisher/transport/moqt_session.h"
 #include "openmoq/publisher/transport/picoquic_client.h"
+#ifdef OPENMOQ_HAS_QUICST
+#include "openmoq/publisher/transport/quicst_client.h"
+#endif
 #include "openmoq/publisher/transport/webtransport_client.h"
 #ifdef OPENMOQ_HAS_LIBMOQ
 #include "openmoq/publisher/transport/libmoq_publisher.h"
@@ -308,7 +311,12 @@ Publisher::Publisher(PublisherConfig config, TransportFactory transport_factory)
     cat4moq::validate_authorization(config_.authorization, config_.draft_version);
     transport_factory_injected_ = static_cast<bool>(transport_factory_);
     if (!transport_factory_) {
-        transport_factory_ = default_transport_factory();
+#ifndef OPENMOQ_HAS_QUICST
+        if (config_.quic_stack == transport::QuicStack::kQuicst) {
+            throw std::runtime_error("quicst support is not enabled in this build (OPENMOQ_ENABLE_QUICST)");
+        }
+#endif
+        transport_factory_ = default_transport_factory(config_.quic_stack);
     }
 }
 
@@ -1277,13 +1285,28 @@ std::string Publisher::stats_json() const {
 
 bool Publisher::routes_to_libmoq() const {
 #ifdef OPENMOQ_ENABLE_LIBMOQ_PUBLISHER
-    return !transport_factory_injected_ && libmoq_publishes_draft(config_.draft_version);
+    return !transport_factory_injected_ && config_.quic_stack != transport::QuicStack::kQuicst &&
+           libmoq_publishes_draft(config_.draft_version);
 #else
     return false;
 #endif
 }
 
-Publisher::TransportFactory Publisher::default_transport_factory() {
+Publisher::TransportFactory Publisher::default_transport_factory(transport::QuicStack stack) {
+#ifdef OPENMOQ_HAS_QUICST
+#ifdef OPENMOQ_HAS_PICOQUIC
+    const bool use_quicst = stack == transport::QuicStack::kQuicst;
+#else
+    const bool use_quicst = stack != transport::QuicStack::kPicoquic;
+#endif
+    if (use_quicst) {
+        return [](transport::TransportKind) -> std::unique_ptr<transport::PublisherTransport> {
+            return std::make_unique<transport::QuicstClient>();
+        };
+    }
+#else
+    static_cast<void>(stack);
+#endif
     return [](transport::TransportKind kind) -> std::unique_ptr<transport::PublisherTransport> {
         switch (kind) {
             case transport::TransportKind::kRawQuic:

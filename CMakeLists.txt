@@ -1132,6 +1132,14 @@ if(OPENMOQ_BUILD_TESTS)
             OPENMOQ_TEST_CERT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/certs")
         add_test(NAME openmoq-publisher-quicst-client-tests COMMAND openmoq-publisher-quicst-client-tests)
         set_tests_properties(openmoq-publisher-quicst-client-tests PROPERTIES TIMEOUT 120)
+        # --quic-stack reaches the transport: nothing listens, so the error
+        # names the stack that tried.
+        add_test(NAME openmoq-publisher-quicst-selection-test
+            COMMAND openmoq-publisher --quic-stack quicst --insecure
+                --input "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/locmaf-publisher.mp4"
+                --endpoint moqt://127.0.0.1:9/moq)
+        set_tests_properties(openmoq-publisher-quicst-selection-test PROPERTIES
+            PASS_REGULAR_EXPRESSION "waiting for quicst handshake" TIMEOUT 60)
     endif()
 
     add_executable(openmoq-publisher-control-message-tests

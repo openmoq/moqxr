@@ -31,6 +31,15 @@ enum class LibmoqBackend {
     kMsquic,
 };
 
+// QUIC library behind the MoqtSession publish path. kAuto is picoquic when the
+// build has it, otherwise quicst (which needs OPENMOQ_ENABLE_QUICST=ON).
+// Asking for quicst also bypasses the libmoq publish route.
+enum class QuicStack {
+    kAuto,
+    kPicoquic,
+    kQuicst,
+};
+
 enum class StreamDirection {
     kBidirectional,
     kUnidirectional,
