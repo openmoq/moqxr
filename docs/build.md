@@ -180,7 +180,7 @@ cmake -S . -B build -DOPENMOQ_ENABLE_QUICST=ON -DOPENMOQ_QUICST_ROOT=/path/to/qu
 cmake --build build
 ```
 
-Leave `OPENMOQ_ENABLE_PICOQUIC` on to build both and choose at run time with `--quic-stack picoquic|quicst`; picoquic is then the default. Asking for quicst also bypasses the moq5 publish route. The publisher links the quicst shared library, which must be present at run time; on Windows, put `quic_capi.dll` next to the publisher or on `PATH`.
+Leave `OPENMOQ_ENABLE_PICOQUIC` on to build both and choose at run time with `--quic-stack picoquic|quicst`; picoquic is then the default. Asking for quicst also bypasses the moq5 publish route. The publisher links the quicst shared library, which must be present at run time; on Windows, put `quicst.dll` (`quic_capi.dll` up to quicst 0.2.1) next to the publisher or on `PATH`.
 
 Differences from the picoquic transport:
 

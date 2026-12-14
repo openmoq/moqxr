@@ -765,13 +765,14 @@ if(OPENMOQ_ENABLE_QUICST)
     endif()
     find_path(OPENMOQ_QUICST_INCLUDE_DIR quicst.h
         HINTS "${OPENMOQ_QUICST_ROOT}/include" "${OPENMOQ_QUICST_ROOT}/crates/quic-capi/include")
-    find_library(OPENMOQ_QUICST_LIBRARY quic_capi
+    # quic_capi is the name up to quicst 0.2.1.
+    find_library(OPENMOQ_QUICST_LIBRARY NAMES quicst quic_capi
         HINTS "${OPENMOQ_QUICST_ROOT}/native/${_openmoq_quicst_platform}"
               "${OPENMOQ_QUICST_ROOT}/target/release"
               "${OPENMOQ_QUICST_ROOT}/lib")
     if(NOT OPENMOQ_QUICST_INCLUDE_DIR OR NOT OPENMOQ_QUICST_LIBRARY)
         message(FATAL_ERROR
-            "OPENMOQ_ENABLE_QUICST needs quicst.h and libquic_capi: set OPENMOQ_QUICST_ROOT "
+            "OPENMOQ_ENABLE_QUICST needs quicst.h and the quicst library: set OPENMOQ_QUICST_ROOT "
             "to an unpacked quicst release or a built quicst checkout")
     endif()
     message(STATUS "OpenMOQ: quicst=${OPENMOQ_QUICST_LIBRARY}")
