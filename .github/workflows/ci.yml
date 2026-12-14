@@ -256,6 +256,12 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/quicst"
           tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/quicst" --strip-components=1
 
+      # quicst 0.2.0's macOS library is named after the directory it was built
+      # in, so programs linked to it cannot load it until it is renamed.
+      - name: Make the quicst library loadable
+        if: runner.os == 'macOS'
+        run: install_name_tool -id @rpath/libquic_capi.dylib "${RUNNER_TEMP}/quicst/native/macos-arm64/libquic_capi.dylib"
+
       - name: Configure
         run: |
           cmake -S . -B build \

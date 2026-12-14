@@ -180,6 +180,12 @@ cmake -S . -B build -DOPENMOQ_ENABLE_QUICST=ON -DOPENMOQ_QUICST_ROOT=/path/to/qu
 cmake --build build
 ```
 
+On macOS, the library in the 0.2.0 release records the path it was built at. Rename it before building:
+
+```sh
+install_name_tool -id @rpath/libquic_capi.dylib /path/to/quicst/native/macos-arm64/libquic_capi.dylib
+```
+
 Leave `OPENMOQ_ENABLE_PICOQUIC` on to build both and choose at run time with `--quic-stack picoquic|quicst`; picoquic is then the default. Asking for quicst also bypasses the moq5 publish route. The publisher links the quicst shared library, which must be present at run time.
 
 Differences from the picoquic transport:
