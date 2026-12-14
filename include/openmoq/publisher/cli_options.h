@@ -82,6 +82,7 @@ struct CliOptions {
     bool paced = false;
     bool loop = false;
     transport::LibmoqBackend libmoq_backend = transport::LibmoqBackend::kAuto;
+    transport::QuicStack quic_stack = transport::QuicStack::kAuto;
     // See PublisherConfig::preannounce_tracks.
     bool preannounce_tracks = false;
     // See PublisherConfig::moq_impl_id.

@@ -1418,5 +1418,22 @@ int main() {
         ok &= expect(build_usage("prog").find("--msf-version") != std::string::npos, "expected usage to list --msf-version");
     }
 
+    {
+        using openmoq::publisher::transport::QuicStack;
+        ok &= expect(parse({"prog", "--input", "sample.mp4"}).quic_stack == QuicStack::kAuto,
+                     "expected the QUIC stack to default to auto");
+        ok &= expect(parse({"prog", "--input", "sample.mp4", "--quic-stack", "quicst"}).quic_stack ==
+                         QuicStack::kQuicst,
+                     "expected --quic-stack quicst");
+        ok &= expect(parse({"prog", "--input", "sample.mp4", "--quic-stack", "picoquic"}).quic_stack ==
+                         QuicStack::kPicoquic,
+                     "expected --quic-stack picoquic");
+        ok &= expect(parse_throws({"prog", "--input", "sample.mp4", "--quic-stack", "msquic"}, "quic-stack",
+                                  "an unknown QUIC stack must be refused"),
+                     "unknown --quic-stack");
+        ok &= expect(build_usage("prog").find("--quic-stack") != std::string::npos,
+                     "expected usage to list --quic-stack");
+    }
+
     return ok ? 0 : 1;
 }

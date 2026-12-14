@@ -27,6 +27,12 @@ option(OPENMOQ_ENABLE_PICOQUIC "Enable picoquic transport integration when picoq
 # picoquic_internal.h) and for the features that need a source tree instead.
 option(OPENMOQ_USE_SYSTEM_PICOQUIC
     "Link an installed picoquic package instead of building picoquic/picotls from source" OFF)
+# The quicst QUIC library (https://github.com/mondain/quicst) as a second
+# transport for raw QUIC and WebTransport. OPENMOQ_QUICST_ROOT is an unpacked
+# quicst release (include/, native/<platform>/) or a source checkout in which
+# `cargo build --release -p quic-capi` has run.
+option(OPENMOQ_ENABLE_QUICST "Build the quicst transport" OFF)
+set(OPENMOQ_QUICST_ROOT "" CACHE PATH "quicst release directory or source checkout")
 option(OPENMOQ_RUN_PICOQUIC_SMOKE_TESTS "Build and run picoquic loopback smoke tests" OFF)
 # Compiles picoquic (and this project) with PICOQUIC_WITH_THREAD_CHECK so any
 # picoquic API call from a thread other than the packet-loop thread aborts.
@@ -744,6 +750,37 @@ target_include_directories(openmoq_publisher_lib
 
 target_compile_features(openmoq_publisher_lib PUBLIC cxx_std_20)
 
+if(OPENMOQ_ENABLE_QUICST)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+        set(_openmoq_quicst_arch arm64)
+    else()
+        set(_openmoq_quicst_arch x86_64)
+    endif()
+    if(APPLE)
+        set(_openmoq_quicst_platform macos-${_openmoq_quicst_arch})
+    elseif(WIN32)
+        set(_openmoq_quicst_platform windows-${_openmoq_quicst_arch})
+    else()
+        set(_openmoq_quicst_platform linux-${_openmoq_quicst_arch})
+    endif()
+    find_path(OPENMOQ_QUICST_INCLUDE_DIR quicst.h
+        HINTS "${OPENMOQ_QUICST_ROOT}/include" "${OPENMOQ_QUICST_ROOT}/crates/quic-capi/include")
+    find_library(OPENMOQ_QUICST_LIBRARY quic_capi
+        HINTS "${OPENMOQ_QUICST_ROOT}/native/${_openmoq_quicst_platform}"
+              "${OPENMOQ_QUICST_ROOT}/target/release"
+              "${OPENMOQ_QUICST_ROOT}/lib")
+    if(NOT OPENMOQ_QUICST_INCLUDE_DIR OR NOT OPENMOQ_QUICST_LIBRARY)
+        message(FATAL_ERROR
+            "OPENMOQ_ENABLE_QUICST needs quicst.h and libquic_capi: set OPENMOQ_QUICST_ROOT "
+            "to an unpacked quicst release or a built quicst checkout")
+    endif()
+    message(STATUS "OpenMOQ: quicst=${OPENMOQ_QUICST_LIBRARY}")
+    target_sources(openmoq_publisher_lib PRIVATE src/transport/quicst_client.cpp)
+    target_include_directories(openmoq_publisher_lib PRIVATE ${OPENMOQ_QUICST_INCLUDE_DIR})
+    target_link_libraries(openmoq_publisher_lib PRIVATE ${OPENMOQ_QUICST_LIBRARY})
+    target_compile_definitions(openmoq_publisher_lib PRIVATE OPENMOQ_HAS_QUICST=1)
+endif()
+
 if(OPENMOQ_HAS_PICOQUIC)
     target_compile_definitions(openmoq_publisher_lib PRIVATE OPENMOQ_HAS_PICOQUIC=1)
     if(OPENMOQ_PICOQUIC_THREAD_CHECK)
@@ -1085,6 +1122,25 @@ if(OPENMOQ_BUILD_TESTS)
     )
     target_link_libraries(openmoq-publisher-cat4moq-dpop-tests PRIVATE openmoq_publisher_lib OpenSSL::Crypto)
     add_test(NAME openmoq-publisher-cat4moq-dpop-tests COMMAND openmoq-publisher-cat4moq-dpop-tests)
+
+    if(OPENMOQ_ENABLE_QUICST)
+        add_executable(openmoq-publisher-quicst-client-tests tests/quicst_client_test.cpp)
+        target_link_libraries(openmoq-publisher-quicst-client-tests PRIVATE
+            openmoq_publisher_lib ${OPENMOQ_QUICST_LIBRARY})
+        target_include_directories(openmoq-publisher-quicst-client-tests PRIVATE ${OPENMOQ_QUICST_INCLUDE_DIR})
+        target_compile_definitions(openmoq-publisher-quicst-client-tests PRIVATE
+            OPENMOQ_TEST_CERT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/certs")
+        add_test(NAME openmoq-publisher-quicst-client-tests COMMAND openmoq-publisher-quicst-client-tests)
+        set_tests_properties(openmoq-publisher-quicst-client-tests PROPERTIES TIMEOUT 120)
+        # --quic-stack reaches the transport: nothing listens, so the error
+        # names the stack that tried.
+        add_test(NAME openmoq-publisher-quicst-selection-test
+            COMMAND openmoq-publisher --quic-stack quicst --insecure
+                --input "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/locmaf-publisher.mp4"
+                --endpoint moqt://127.0.0.1:9/moq)
+        set_tests_properties(openmoq-publisher-quicst-selection-test PROPERTIES
+            PASS_REGULAR_EXPRESSION "waiting for quicst handshake" TIMEOUT 60)
+    endif()
 
     add_executable(openmoq-publisher-control-message-tests
         tests/moqt_control_messages_test.cpp
