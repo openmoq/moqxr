@@ -229,49 +229,79 @@ jobs:
 
   quicst:
     # The quicst transport on its own, without picoquic or picotls, against a
-    # released quicst. Windows is left out: the release has no import library.
+    # released quicst.
     name: Build and test (${{ matrix.os }}, quicst)
     runs-on: ${{ matrix.os }}
 
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
 
     env:
-      QUICST_VERSION: 0.2.0
-      QUICST_SHA256: 6089798882c68637f12096ffae64407635db10645e32b88ca4f2c8d75dda6ea8
+      QUICST_VERSION: 0.2.1
+      QUICST_SHA256: b22f927396a422e5184fe85200e0295bb4eddcf3a6727adbc86b42fc08141989
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Find OpenSSL (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "C:\Program Files\OpenSSL",
+            "C:\Program Files\OpenSSL-Win64",
+            "C:\OpenSSL-Win64"
+          )
+          $found = $candidates | Where-Object { Test-Path "$_\include\openssl\ssl.h" } | Select-Object -First 1
+          if (-not $found) {
+            choco install openssl --no-progress -y
+            $found = $candidates | Where-Object { Test-Path "$_\include\openssl\ssl.h" } | Select-Object -First 1
+          }
+          if (-not $found) { Write-Error "OpenSSL was not found"; exit 1 }
+          "OPENSSL_ROOT_DIR=$found" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      # Paths are relative and use forward slashes: tar reads "D:" as a host name.
       - name: Fetch quicst
         shell: bash
         run: |
+          temp="${RUNNER_TEMP//\\//}"
           archive="quicst-${QUICST_VERSION}-native.tar.gz"
-          curl -fsSL --retry 5 -o "${RUNNER_TEMP}/${archive}" \
+          cd "${RUNNER_TEMP}"
+          curl -fsSL --retry 5 -o "${archive}" \
             "https://github.com/mondain/quicst/releases/download/v${QUICST_VERSION}/${archive}"
-          (cd "${RUNNER_TEMP}" && echo "${QUICST_SHA256}  ${archive}" | shasum -a 256 -c -)
-          mkdir -p "${RUNNER_TEMP}/quicst"
-          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/quicst" --strip-components=1
+          # Windows has sha256sum, macOS has shasum.
+          if command -v sha256sum >/dev/null 2>&1; then check=(sha256sum); else check=(shasum -a 256); fi
+          echo "${QUICST_SHA256}  ${archive}" | "${check[@]}" -c -
+          mkdir -p quicst
+          tar -xzf "${archive}" -C quicst --strip-components=1
+          echo "QUICST_ROOT=${temp}/quicst" >> "${GITHUB_ENV}"
 
-      # quicst 0.2.0's macOS library is named after the directory it was built
-      # in, so programs linked to it cannot load it until it is renamed.
-      - name: Make the quicst library loadable
-        if: runner.os == 'macOS'
-        run: install_name_tool -id @rpath/libquic_capi.dylib "${RUNNER_TEMP}/quicst/native/macos-arm64/libquic_capi.dylib"
+      - name: Put the quicst DLL on the path (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '"$env:RUNNER_TEMP\quicst\native\windows-x86_64" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append'
 
       - name: Configure
+        shell: bash
         run: |
-          cmake -S . -B build \
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DOPENMOQ_ENABLE_PICOQUIC=OFF \
-            -DOPENMOQ_ENABLE_QUICST=ON \
-            -DOPENMOQ_QUICST_ROOT="${RUNNER_TEMP}/quicst"
+          args=(
+            cmake -S . -B build
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+            -DOPENMOQ_ENABLE_PICOQUIC=OFF
+            -DOPENMOQ_ENABLE_QUICST=ON
+            "-DOPENMOQ_QUICST_ROOT=${QUICST_ROOT}"
+          )
+          if [ -n "${OPENSSL_ROOT_DIR:-}" ]; then
+            args+=("-DOPENSSL_ROOT_DIR=${OPENSSL_ROOT_DIR}")
+          fi
+          "${args[@]}"
 
       - name: Build
         run: cmake --build build --parallel
 
+      # -C is needed by the multi-configuration Visual Studio generator only.
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build -C Debug --output-on-failure

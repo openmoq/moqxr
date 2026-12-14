@@ -1,3 +1,8 @@
+// The Windows headers define min and max as macros unless told not to.
+#if defined(_WIN32) && !defined(NOMINMAX)
+#define NOMINMAX
+#endif
+
 #include "openmoq/publisher/transport/quicst_client.h"
 
 #include "openmoq/publisher/transport/moqt_control_messages.h"
