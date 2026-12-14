@@ -187,7 +187,7 @@ Differences from the picoquic transport:
 - WebTransport speaks drafts 16 and 17 and requires the relay to send the `reset_stream_at` transport parameter. `--webtransport-allow-missing-reset-stream-at` has no effect. moqx releases 0.3.6 and later send it.
 - `--cc-algo` accepts `newreno` (default), `cubic` and `bbr`.
 - Path quality reports no timer or spurious loss counts, and its minimum round-trip time is the smallest smoothed value seen.
-- Tested on Linux x86_64. macOS and Windows builds have not been tried.
+- CI builds and tests it on Linux x86_64 and arm64 and on Apple silicon. Windows has not been tried; the quicst release has no import library for it.
 
 ## Windows Additional Requirements
 
@@ -308,6 +308,8 @@ GitHub Actions builds and tests the project on:
 - the opt-in libmoq backend on `ubuntu-24.04`, including the
   `openmoq-publisher-libmoq-translation-tests` target
 - a build against an installed (system) picoquic on `ubuntu-24.04`
+- the quicst transport alone, against the released quicst library, on
+  `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-latest`
 
 The Linux jobs and the Linux release build are pinned to `ubuntu-24.04`, not
 `ubuntu-latest`. The release binary links against the runner's glibc, and a

@@ -752,7 +752,7 @@ target_compile_features(openmoq_publisher_lib PUBLIC cxx_std_20)
 
 if(OPENMOQ_ENABLE_QUICST)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
-        set(_openmoq_quicst_arch aarch64)
+        set(_openmoq_quicst_arch arm64)
     else()
         set(_openmoq_quicst_arch x86_64)
     endif()
