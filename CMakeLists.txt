@@ -779,6 +779,9 @@ if(OPENMOQ_ENABLE_QUICST)
     target_include_directories(openmoq_publisher_lib PRIVATE ${OPENMOQ_QUICST_INCLUDE_DIR})
     target_link_libraries(openmoq_publisher_lib PRIVATE ${OPENMOQ_QUICST_LIBRARY})
     target_compile_definitions(openmoq_publisher_lib PRIVATE OPENMOQ_HAS_QUICST=1)
+    if(WIN32)
+        target_link_libraries(openmoq_publisher_lib PRIVATE ws2_32)  # name lookup
+    endif()
 endif()
 
 if(OPENMOQ_HAS_PICOQUIC)
