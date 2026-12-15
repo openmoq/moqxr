@@ -271,8 +271,10 @@ if(NOT OPENMOQ_LIBMOQ_SOURCE_DIR AND OPENMOQ_USE_LIBMOQ_PUBLISHER)
     set(OPENMOQ_RESOLVED_LIBMOQ_SOURCE_DIR
         "${CMAKE_CURRENT_BINARY_DIR}/_deps/moq5-src")
     FetchContent_Declare(moq5
-        GIT_REPOSITORY https://github.com/openmoq/moq5.git
-        GIT_TAG main
+        # TEMPORARY: fork branch carrying the quicst adapter until it lands in
+        # openmoq/moq5. Restore openmoq/moq5.git and main before merging.
+        GIT_REPOSITORY https://github.com/mondain/moq5.git
+        GIT_TAG feat/quicst-backend
         GIT_SHALLOW TRUE
         GIT_PROGRESS TRUE
         GIT_SUBMODULES_RECURSE TRUE
