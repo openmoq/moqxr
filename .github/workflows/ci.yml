@@ -239,8 +239,8 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest]
 
     env:
-      QUICST_VERSION: 0.3.0
-      QUICST_SHA256: f2e167f44f986dfb26f7ddf7b2377161cfee3b17c046dd18373a87c7f1f8dcaa
+      QUICST_VERSION: 0.4.0
+      QUICST_SHA256: f2fcc8899e9bfac28c81e54d6d4fb624abb9d3af72012bec29db7809ab459b32
 
     steps:
       - name: Checkout
