@@ -1,6 +1,7 @@
 #include "openmoq/publisher/locmaf_encoder.h"
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <string_view>
@@ -213,6 +214,7 @@ struct Parsed {
   Span payload;
   std::vector<Box> prefix;
   uint64_t bmdt = 0, duration = 0;
+  uint32_t sequence = 0;
 };
 void encryption(Parsed &out, const Box &senc, const Context &c,
                 const Values &sizes) {
@@ -274,7 +276,7 @@ Parsed parse(const std::vector<Box> &top, const Context &c) {
   Reader mf{one(mc, "mfhd").data};
   if (mf.get(4))
     throw Outside{};
-  mf.get(4);
+  out.sequence = static_cast<uint32_t>(mf.get(4));
   mf.end();
   const auto tc = boxes(one(mc, "traf").data);
   for (auto b : tc)
@@ -386,13 +388,20 @@ void field(Bytes &out, unsigned id, const Values &values, bool full,
 } // namespace
 struct LocmafEncoder::State {
   Context context;
+  LocmafVersion version = LocmafVersion::k03;
   Fields previous;
   Bytes ivs;
   uint64_t group = 0, object = 0, bmdt = 0, duration = 0;
+  // 0.4: the previous chunk's mfhd sequence number and the step a receiver
+  // holds for it (0 after a full header).
+  uint32_t sequence = 0;
+  int64_t step = 0;
   bool anchored = false;
 };
-LocmafEncoder::LocmafEncoder(Span init) : state_(std::make_unique<State>()) {
+LocmafEncoder::LocmafEncoder(Span init, LocmafVersion version)
+    : state_(std::make_unique<State>()) {
   state_->context = context(init);
+  state_->version = version;
 }
 LocmafEncoder::~LocmafEncoder() = default;
 LocmafEncoder::LocmafEncoder(LocmafEncoder &&) noexcept = default;
@@ -418,12 +427,33 @@ Bytes LocmafEncoder::encode(Span chunk, uint64_t group, uint64_t object,
     return raw;
   }
   const auto &s = *state_;
+  const bool v04 = s.version == LocmafVersion::k04;
+  if (v04) {
+    // LOCMAF-02 section 8.4: a box after a segment's last mdat precedes no
+    // moof of that segment and is not carried. Such a box arrives here ahead
+    // of the next segment's styp.
+    auto styp = std::find_if(p.prefix.rbegin(), p.prefix.rend(),
+                             [](const Box &b) { return b.type == "styp"; });
+    if (styp != p.prefix.rend())
+      p.prefix.erase(p.prefix.begin(), std::prev(styp.base()));
+  }
   const bool full = force_full || !s.anchored || group != s.group ||
                     s.object == UINT64_MAX || object != s.object + 1 ||
                     s.duration > UINT64_MAX - s.bmdt ||
                     p.bmdt != s.bmdt + s.duration;
   Bytes properties;
   auto fields = p.fields;
+  // Sequence-number fields (LOCMAF-02 sections 10.1 and 12.3) stay out of
+  // p.fields: ID 18 is full-only and ID 20 delta-only, so neither may enter
+  // the deletion list. Empty entries only reserve their place in ID order.
+  int64_t step = 0;
+  if (v04 && full && p.sequence != 0)
+    fields[18] = {};
+  if (v04 && !full) {
+    step = int64_t(int32_t(p.sequence - s.sequence));
+    if (step != s.step)
+      fields[20] = {};
+  }
   if (full)
     fields[10] = {};
   else {
@@ -440,6 +470,12 @@ Bytes LocmafEncoder::encode(Span chunk, uint64_t group, uint64_t object,
     if (id == 10) {
       vi(properties, 10);
       vi(properties, p.bmdt);
+    } else if (id == 18) {
+      vi(properties, 18);
+      vi(properties, p.sequence);
+    } else if (id == 20) {
+      vi(properties, 20);
+      vi(properties, zz(step - s.step));
     } else if (id == 9) {
       if (!full && before && p.ivs == s.ivs)
         continue;
@@ -465,6 +501,8 @@ Bytes LocmafEncoder::encode(Span chunk, uint64_t group, uint64_t object,
   state_->object = object;
   state_->bmdt = p.bmdt;
   state_->duration = p.duration;
+  state_->sequence = p.sequence;
+  state_->step = step;
   state_->anchored = true;
   return output;
 }

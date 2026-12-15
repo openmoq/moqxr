@@ -936,7 +936,8 @@ if(OPENMOQ_BUILD_TESTS)
     add_executable(openmoq-publisher-locmaf-tests tests/locmaf_encoder_test.cpp)
     target_link_libraries(openmoq-publisher-locmaf-tests PRIVATE openmoq_publisher_lib)
     target_compile_definitions(openmoq-publisher-locmaf-tests PRIVATE
-        LOCMAF_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/locmaf")
+        LOCMAF_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/locmaf"
+        LOCMAF_04_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/locmaf-0.4")
     add_test(NAME openmoq-publisher-locmaf-tests COMMAND openmoq-publisher-locmaf-tests)
 
     add_executable(openmoq-publisher-loop-timestamps-tests tests/loop_timestamps_test.cpp)

@@ -1,4 +1,5 @@
 #pragma once
+#include "openmoq/publisher/locmaf_version.h"
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -11,7 +12,10 @@ public:
 };
 class LocmafEncoder {
 public:
-  explicit LocmafEncoder(std::span<const uint8_t> single_track_init);
+  // Version 0.4 also carries each chunk's mfhd sequence number (field IDs 18
+  // and 20) and does not carry a box that follows a segment's last mdat.
+  explicit LocmafEncoder(std::span<const uint8_t> single_track_init,
+                         LocmafVersion version = LocmafVersion::k03);
   ~LocmafEncoder();
   LocmafEncoder(LocmafEncoder &&) noexcept;
   LocmafEncoder &operator=(LocmafEncoder &&) noexcept;

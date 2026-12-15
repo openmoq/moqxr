@@ -5,6 +5,8 @@
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
+#include <string>
+#include <utility>
 using namespace openmoq::publisher;
 namespace fs = std::filesystem;
 static std::vector<uint8_t> read(const fs::path &p) {
@@ -34,6 +36,74 @@ static uint32_t get32(const std::vector<uint8_t> &b, size_t p) {
     value = (value << 8) | b.at(p + i);
   return value;
 }
+// Reads one MOQT vi64 (the encoder's variable-length integer).
+static uint64_t vi64(const std::vector<uint8_t> &b, size_t &p) {
+  const uint8_t first = b.at(p++);
+  unsigned extra = 0;
+  while (extra < 8 && (first & (0x80u >> extra)))
+    ++extra;
+  uint64_t value = extra == 8 ? 0 : first & (0xffu >> (extra + 1));
+  for (unsigned i = 0; i < extra; ++i)
+    value = (value << 8) | b.at(p++);
+  return value;
+}
+struct Header {
+  uint64_t type = 0;
+  std::vector<std::pair<uint64_t, uint64_t>> scalars; // even IDs only
+  std::vector<uint64_t> ids;
+};
+// Skips genBoxes and returns the locmafHeader's field IDs and scalar values.
+static Header header(const std::vector<uint8_t> &object) {
+  size_t p = 0;
+  Header h;
+  while ((h.type = vi64(object, p)) == 1)
+    p += vi64(object, p);
+  if (h.type != 2 && h.type != 3)
+    throw std::runtime_error("object has no locmafHeader");
+  const auto end = vi64(object, p) + p;
+  while (p < end) {
+    const auto id = vi64(object, p);
+    h.ids.push_back(id);
+    if (id & 1)
+      p += vi64(object, p);
+    else
+      h.scalars.emplace_back(id, vi64(object, p));
+  }
+  return h;
+}
+static bool has_id(const Header &h, uint64_t id) {
+  return std::find(h.ids.begin(), h.ids.end(), id) != h.ids.end();
+}
+static uint64_t scalar(const Header &h, uint64_t id) {
+  for (const auto &[key, value] : h.scalars)
+    if (key == id)
+      return value;
+  throw std::runtime_error("scalar field missing");
+}
+// Runs a golden corpus through one encoder per case, in object order.
+static void golden(const fs::path &root, LocmafVersion version) {
+  for (auto &dir : fs::directory_iterator(root)) {
+    if (!dir.is_directory())
+      continue;
+    std::vector<fs::path> objects;
+    for (auto &file : fs::directory_iterator(dir.path() / "objects"))
+      objects.push_back(file.path());
+    std::sort(objects.begin(), objects.end());
+    if (objects.empty())
+      throw std::runtime_error(dir.path().string() + " has no objects");
+    LocmafEncoder encoder(read(dir.path() / "init.mp4"), version);
+    for (const auto &object : objects) {
+      const auto stem = object.stem().string(); // gNNN_oNNN
+      const auto group = std::stoull(stem.substr(1, 3));
+      const auto id = std::stoull(stem.substr(6, 3));
+      const auto actual = encoder.encode(
+          read(dir.path() / "canonical" / (stem + ".cmfc")), group, id);
+      if (actual != read(object))
+        throw std::runtime_error(dir.path().filename().string() + "/" + stem +
+                                 " golden mismatch");
+    }
+  }
+}
 template <class Exception = std::runtime_error, class F>
 static void rejects(F f, const char *message) {
   try {
@@ -50,22 +120,83 @@ int main() {
 #else
     const fs::path root = "tests/fixtures/locmaf";
 #endif
-    for (auto &dir : fs::directory_iterator(root)) {
-      if (!dir.is_directory())
-        continue;
-      LocmafEncoder encoder(read(dir.path() / "init.mp4"));
-      for (unsigned i = 0;; ++i) {
-        const std::string stem = "g000_o00" + std::to_string(i);
-        const auto input = dir.path() / "canonical" / (stem + ".cmfc");
-        if (!fs::exists(input))
-          break;
-        const auto actual = encoder.encode(read(input), 0, i);
-        const auto expected =
-            read(dir.path() / "objects" / (stem + ".locmafobj"));
-        if (actual != expected)
-          throw std::runtime_error(dir.path().filename().string() + "/" + stem +
-                                   " golden mismatch");
-      }
+#ifdef LOCMAF_04_FIXTURE_DIR
+    const fs::path root04 = LOCMAF_04_FIXTURE_DIR;
+#else
+    const fs::path root04 = "tests/fixtures/locmaf-0.4";
+#endif
+    golden(root, LocmafVersion::k03);
+    golden(root04, LocmafVersion::k04);
+    {
+      // 0.4 carries the mfhd sequence number: absolute in a full header
+      // (ID 18), as a change of step in a delta header (ID 20). 0.3 does not.
+      const auto dir = root04 / "seqnum-increment";
+      const auto init04 = read(dir / "init.mp4");
+      const auto c0 = read(dir / "canonical/g000_o000.cmfc");
+      const auto c1 = read(dir / "canonical/g000_o001.cmfc");
+      const auto c2 = read(dir / "canonical/g000_o002.cmfc");
+      const auto seq = get32(c0, find_type(c0, "mfhd") + 8);
+      check(seq != 0 && get32(c1, find_type(c1, "mfhd") + 8) == seq + 1,
+            "fixture must increment a nonzero sequence number");
+      LocmafEncoder v04(init04, LocmafVersion::k04);
+      const auto full = header(v04.encode(c0, 0, 0));
+      check(full.type == 2 && scalar(full, 18) == seq && !has_id(full, 20),
+            "0.4 full header must carry ID 18 only");
+      const auto first = header(v04.encode(c1, 0, 1));
+      check(first.type == 3 && scalar(first, 20) == 2 && !has_id(first, 18),
+            "0.4 delta must carry the +1 step as zigzag 2 in ID 20");
+      check(!has_id(header(v04.encode(c2, 0, 2)), 20),
+            "an unchanged step must not be resent");
+      LocmafEncoder v03(init04);
+      check(!has_id(header(v03.encode(c0, 0, 0)), 18) &&
+                !has_id(header(v03.encode(c1, 0, 1)), 20),
+            "0.3 must not carry sequence-number fields");
+      // A zero sequence number needs no ID 18.
+      auto zero = c0;
+      put32(zero, find_type(zero, "mfhd") + 8, 0);
+      LocmafEncoder v04_zero(init04, LocmafVersion::k04);
+      check(!has_id(header(v04_zero.encode(zero, 0, 0)), 18),
+            "sequence number 0 must not be emitted");
+      // A wrap from 0xFFFFFFFF to 0 is a step of +1, then -1 back to 0.
+      auto high = c0, low = c1, same = c2;
+      put32(high, find_type(high, "mfhd") + 8, 0xffffffff);
+      put32(low, find_type(low, "mfhd") + 8, 0);
+      put32(same, find_type(same, "mfhd") + 8, 0);
+      LocmafEncoder v04_wrap(init04, LocmafVersion::k04);
+      v04_wrap.encode(high, 0, 0);
+      check(scalar(header(v04_wrap.encode(low, 0, 1)), 20) == 2,
+            "a wrap must be a +1 step");
+      check(scalar(header(v04_wrap.encode(same, 0, 2)), 20) == 1,
+            "returning to step 0 must send ID 20 as zigzag -1");
+    }
+    {
+      // LOCMAF-02 section 8.4: a box after a segment's last mdat arrives
+      // ahead of the next styp and is not carried as a genBox.
+      const auto dir = root / "single-sample";
+      const auto init03 = read(dir / "init.mp4");
+      const auto base = read(dir / "canonical/g000_o000.cmfc");
+      const std::vector<uint8_t> styp = {0,   0,   0,   16,  's', 't', 'y', 'p',
+                                         'c', 'm', 'f', '2', 0,   0,   0,   0};
+      const std::vector<uint8_t> trailing = {0, 0, 0, 9, 'f', 'r', 'e', 'e', 7};
+      auto with_styp = styp;
+      with_styp.insert(with_styp.end(), base.begin(), base.end());
+      auto with_trailing = trailing;
+      with_trailing.insert(with_trailing.end(), with_styp.begin(),
+                           with_styp.end());
+      LocmafEncoder a(init03, LocmafVersion::k04), b(init03, LocmafVersion::k04);
+      check(a.encode(with_trailing, 0, 0) == b.encode(with_styp, 0, 0),
+            "0.4 must drop a box ahead of the segment's styp");
+      LocmafEncoder c(init03), d(init03);
+      check(c.encode(with_trailing, 0, 0) != d.encode(with_styp, 0, 0),
+            "0.3 keeps every box ahead of the moof");
+      // A box between a styp and the moof belongs to the chunk.
+      auto inside = styp;
+      inside.insert(inside.end(), trailing.begin(), trailing.end());
+      inside.insert(inside.end(), base.begin(), base.end());
+      LocmafEncoder e(init03, LocmafVersion::k04);
+      check(e.encode(inside, 0, 0).size() ==
+                b.encode(with_styp, 1, 0).size() + 1 + 1 + 5,
+            "0.4 keeps a box between styp and moof");
     }
     const auto init = read(root / "single-sample/init.mp4");
     const auto chunk = read(root / "single-sample/canonical/g000_o000.cmfc");

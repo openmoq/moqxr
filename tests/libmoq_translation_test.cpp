@@ -330,7 +330,7 @@ int main() {
     }
 #endif
 
-    // LOCMAF needs catalog locmafVersion signaling absent from libmoq's API.
+    // LOCMAF needs catalog version signaling absent from libmoq's API.
     {
         const auto rejects_locmaf = [&](auto operation, const std::string& label) {
             try {

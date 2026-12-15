@@ -80,14 +80,25 @@ are not implemented. See [LOC constraints](quickstart.md#opt-in-to-loc).
 ## LOCMAF packaging
 
 The opt-in implementation follows the local
-[`draft-einarsson-moq-locmaf-01`](draft-einarsson-moq-locmaf-01.txt) text and
-LOCMAF version `0.3`. Transport draft selection remains independent of media
-packaging; CMAF remains the default.
+[`draft-einarsson-moq-locmaf-01`](draft-einarsson-moq-locmaf-01.txt) text for
+LOCMAF version `0.3`, the default, and
+[`draft-einarsson-moq-locmaf-02`](draft-einarsson-moq-locmaf-02.txt) for version
+`0.4` (`--locmaf-version 0.4`, `PublisherConfig::locmaf_version`). Transport
+draft selection remains independent of media packaging; CMAF remains the default.
 
-- Each converted media track advertises `packaging: "locmaf"` and
-  `locmafVersion: "0.3"`. The version field is required for LOCMAF and forbidden
-  on other packaging values. The normal `initRef`/`initDataList` mechanism
-  carries a single-track CMAF initialization segment.
+- Each converted media track advertises `packaging: "locmaf"`. Version `0.3`
+  adds `locmafVersion: "0.3"`; version `0.4` adds
+  `packagingMetadata: "version=0.4"` (LOCMAF-02 section 5), an MSF-02 field,
+  and no `locmafVersion`. Catalog validation requires exactly one of the two
+  and refuses `locmafVersion` on other packaging values. The normal
+  `initRef`/`initDataList` mechanism carries a single-track CMAF initialization
+  segment; `0.4` requires `initRef`.
+- Version `0.4` carries the `mfhd` sequence number (LOCMAF-02 sections 10.1
+  and 12.3): a full header holds a nonzero value as field ID 18, and a delta
+  header holds a change of step from the previous chunk as field ID 20. A box
+  that precedes a segment's `styp` follows the previous segment's last `mdat`
+  and is not carried (section 8.4). A chunk with boxes between its `moof` and
+  `mdat` is already carried as `rawBoxes` in both versions.
 - Each object carries one chunk. Objects in a group use a single ordered
   subgroup, subgroup zero. The integrated publisher forces full headers on
   every encoded chunk; it does not publish delta-dependent chunks. The

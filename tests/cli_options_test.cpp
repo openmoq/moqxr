@@ -14,6 +14,7 @@
 namespace {
 
 using openmoq::publisher::CliOptions;
+using openmoq::publisher::LocmafVersion;
 using openmoq::publisher::ConnectionRequirement;
 using openmoq::publisher::build_track_msf_url;
 using openmoq::publisher::build_usage;
@@ -807,6 +808,34 @@ int main() {
                  "expected --audio-group-frames 1 to be accepted with CMAF, since it is the default");
     ok &= expect(build_usage("prog").find("[--audio-group-frames <N>]") != std::string::npos,
                  "expected usage to list --audio-group-frames");
+
+    // --locmaf-version (LOCMAF only; 0.4 needs the MSF-02 catalog).
+    ok &= expect(parse({"openmoq-publisher", "--input", "sample.mp4", "--packaging", "locmaf"}).locmaf_version ==
+                     LocmafVersion::k03,
+                 "expected LOCMAF 0.3 by default");
+    for (const auto& [value, expected] : {std::pair{"0.3", LocmafVersion::k03}, std::pair{"0.4", LocmafVersion::k04}}) {
+        ok &= expect(parse({"openmoq-publisher", "--input", "sample.mp4", "--packaging", "locmaf",
+                            "--locmaf-version", value}).locmaf_version == expected,
+                     std::string("expected --locmaf-version ") + value);
+    }
+    for (const std::string value : {"", "0.2", "0.5", "04", "0.4 "}) {
+        ok &= parse_throws({"openmoq-publisher", "--input", "sample.mp4", "--packaging", "locmaf",
+                            "--locmaf-version", value},
+                           "--locmaf-version must be 0.3 or 0.4",
+                           "expected --locmaf-version \"" + value + "\" to be rejected");
+    }
+    for (const std::string packaging : {"cmaf", "loc"}) {
+        ok &= parse_throws({"openmoq-publisher", "--input", "sample.mp4", "--packaging", packaging,
+                            "--locmaf-version", "0.4"},
+                           "--locmaf-version requires --packaging locmaf",
+                           "expected --locmaf-version 0.4 to be rejected with " + packaging);
+    }
+    ok &= parse_throws({"openmoq-publisher", "--input", "sample.mp4", "--packaging", "locmaf",
+                        "--locmaf-version", "0.4", "--msf-version", "01"},
+                       "requires --msf-version 02",
+                       "expected --locmaf-version 0.4 to be rejected with --msf-version 01");
+    ok &= expect(build_usage("prog").find("[--locmaf-version 0.3|0.4]") != std::string::npos,
+                 "expected usage to list --locmaf-version");
 
     {
         const CliOptions options = parse({"openmoq-publisher", "--input", "-"});

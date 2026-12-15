@@ -93,6 +93,7 @@ bool draft18_family(DraftVersion draft) {
     return draft == DraftVersion::kDraft18 || openmoq::publisher::is_draft21_or_later(draft);
 }
 using openmoq::publisher::LiveCatalogMode;
+using openmoq::publisher::LocmafVersion;
 using openmoq::publisher::LiveObject;
 using openmoq::publisher::LiveObjectSource;
 using openmoq::publisher::LiveTrack;
@@ -13555,6 +13556,38 @@ int main() {
         }
         ok &= expect(full_objects >= 2 && session.publish_stats().objects_published == full_objects,
                      "expected LOCMAF stdin media objects without prefix markers");
+    }
+
+    for (const auto locmaf_version : {LocmafVersion::k03, LocmafVersion::k04}) {
+        // The catalog a live stdin LOCMAF session publishes signals the
+        // configured version: locmafVersion for 0.3, packagingMetadata for 0.4.
+        MockTransport transport;
+        queue_draft16_scheduling_prefix(transport);
+        transport.reads[0].push_back(
+            encode_subscribe_message(1, kTestTrackNamespace, "catalog", 1, DraftVersion::kDraft16));
+        MoqtSession session(transport, std::string(kTestTrackNamespace), /*auto_forward=*/true,
+                            /*publish_catalog=*/true, false, std::chrono::seconds(1));
+        session.set_media_packaging(MediaPackaging::kLocmaf);
+        session.set_locmaf_version(locmaf_version);
+        ok &= expect(session.connect(endpoint, tls).ok, "expected LOCMAF version session connect");
+        std::ifstream input(std::filesystem::path(__FILE__).parent_path() / "fixtures/locmaf-publisher.mp4",
+                            std::ios::binary);
+        const auto live_status = session.publish_live(input, DraftVersion::kDraft16, true);
+        ok &= expect(live_status.ok, "expected LOCMAF version stdin publish: " + live_status.message);
+        std::string all_bytes;
+        for (const auto& write : transport.writes) all_bytes.append(write.bytes.begin(), write.bytes.end());
+        for (const auto& write : transport.object_write_attempts) {
+            all_bytes.append(write.bytes.begin(), write.bytes.end());
+        }
+        const auto written = [&](std::string_view text) { return all_bytes.find(text) != std::string::npos; };
+        ok &= expect(written("\"packaging\":\"locmaf\""), "expected a LOCMAF stdin catalog write");
+        if (locmaf_version == LocmafVersion::k04) {
+            ok &= expect(written("\"packagingMetadata\":\"version=0.4\"") && !written("locmafVersion"),
+                         "expected LOCMAF 0.4 stdin catalog to signal packagingMetadata version=0.4 only");
+        } else {
+            ok &= expect(written("\"locmafVersion\":\"0.3\"") && !written("packagingMetadata"),
+                         "expected LOCMAF 0.3 stdin catalog to signal locmafVersion only");
+        }
     }
 
     {

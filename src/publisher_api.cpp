@@ -43,6 +43,14 @@ void validate_packaging(const PublisherConfig& config) {
         if (!is_draft18_or_later(config.draft_version)) throw std::runtime_error("LOC-05 requires draft 18 or later");
         if (!config.split_cmaf_chunks || config.live_stream_per_object) throw std::runtime_error("LOC requires one sample per object and a stream per GOP");
     }
+    if (config.locmaf_version != LocmafVersion::k03) {
+        if (config.media_packaging != MediaPackaging::kLocmaf) {
+            throw std::runtime_error("locmaf_version applies to LOCMAF packaging only");
+        }
+        if (config.msf_version != MsfVersion::k02) {
+            throw std::runtime_error("LOCMAF 0.4 signals its version in packagingMetadata, which requires MSF-02");
+        }
+    }
     if (config.media_packaging == MediaPackaging::kLocmaf &&
         (!config.split_cmaf_chunks || config.live_stream_per_object)) {
         throw std::runtime_error("LOCMAF requires one chunk per object and one subgroup per group");
@@ -745,6 +753,7 @@ transport::TransportStatus Publisher::publish_live(const LiveIngestConfig& inges
         active->session->set_media_packaging(config_.media_packaging);
         active->session->set_msf_version(config_.msf_version);
         active->session->set_audio_group_frames(config_.audio_group_frames);
+        active->session->set_locmaf_version(config_.locmaf_version);
         active->session->set_publisher_priorities(config_.publisher_priorities);
         active->session->set_initial_group_id(config_.initial_group_id);
         active->session->set_video_alt_group(config_.video_alt_group);

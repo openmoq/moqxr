@@ -305,6 +305,7 @@ int main(int argc, char** argv) {
             .media_packaging = options.media_packaging,
             .msf_version = options.msf_version,
             .audio_group_frames = options.audio_group_frames,
+            .locmaf_version = options.locmaf_version,
         };
         Publisher publisher(config);
         DashStopTarget dash_stop;
@@ -348,6 +349,7 @@ int main(int argc, char** argv) {
             dash_config.media_packaging = options.media_packaging;
             dash_config.msf_version = options.msf_version;
             dash_config.audio_group_frames = options.audio_group_frames;
+            dash_config.locmaf_version = options.locmaf_version;
             dash_config.host = options.dash_listen_host;
             dash_config.port = options.dash_listen_port;
             dash_config.path_prefix = options.dash_path_prefix;

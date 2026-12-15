@@ -59,7 +59,8 @@ reference Playa LOC decoder still uses LOC-01 IDs. See the
 ## LOCMAF Status
 
 LOCMAF-01, packaging version `0.3`, is implemented as an opt-in addition;
-CMAF remains the primary default. File, live stdin, SRT, and CTE DASH input
+CMAF remains the primary default. LOCMAF-02, packaging version `0.4`, is
+available with `--locmaf-version 0.4`; `0.3` remains the LOCMAF default. File, live stdin, SRT, and CTE DASH input
 use the default backend's conversion path. Published objects use independent
 full headers; automatic delta-header publication and libmoq LOCMAF publishing
 are not enabled. Multiplexed fragments require demuxing first.

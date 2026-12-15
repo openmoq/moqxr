@@ -132,8 +132,10 @@ ctest --test-dir build --output-on-failure \
 ```
 
 `tests/fixtures/locmaf/` contains 38 objects across 14 Eyevinn golden-vector
-cases, mirrored from moq-playa. Its manifest records the upstream revision,
-license, and file hashes. `tests/fixtures/generated.txt` records the FFmpeg
+cases for LOCMAF `0.3`, mirrored from moq-playa. `tests/fixtures/locmaf-0.4/`
+contains 68 objects across 20 cases for LOCMAF `0.4`, copied from the Eyevinn
+locmaf release v0.3.0, including sequence-number and edit-list cases. Each
+manifest records the upstream revision, license, and file hashes. `tests/fixtures/generated.txt` records the FFmpeg
 commands for the small publisher fixtures. The optional libmoq translation
 test verifies that unsupported LOCMAF publishing is rejected.
 

@@ -1,6 +1,7 @@
 #include "openmoq/publisher/publisher_api.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -66,6 +67,51 @@ int main() {
                     "published LOCMAF objects must be independently anchored");
         }
         require(media_count == 2, "lost media chunks");
+
+        // LOCMAF 0.4: the catalog signals packagingMetadata version=0.4 in place of
+        // locmafVersion, and each full header carries the source mfhd sequence
+        // number (1 and 2 in this fixture) as field ID 18.
+        {
+            auto v04 = config;
+            v04.locmaf_version = LocmafVersion::k04;
+            std::istringstream v04_input(input);
+            const auto prepared = Publisher(v04).prepare_stream(v04_input, "fixture");
+            const auto v04_catalog = std::find_if(prepared.plan.objects.begin(), prepared.plan.objects.end(),
+                [](const auto& object) { return object.track_name == "catalog"; });
+            require(v04_catalog != prepared.plan.objects.end(), "missing LOCMAF 0.4 catalog");
+            const std::string v04_json(v04_catalog->owned_payload.begin(), v04_catalog->owned_payload.end());
+            require(v04_json.find("\"packagingMetadata\":\"version=0.4\"") != std::string::npos &&
+                        v04_json.find("locmafVersion") == std::string::npos,
+                    "LOCMAF 0.4 catalog must signal packagingMetadata version=0.4 only");
+            std::vector<std::vector<std::uint8_t>> v03_media, v04_media;
+            for (const auto& object : compact.plan.objects)
+                if (object.kind == CmsfObjectKind::kMedia) v03_media.push_back(object.owned_payload);
+            for (const auto& object : prepared.plan.objects)
+                if (object.kind == CmsfObjectKind::kMedia) v04_media.push_back(object.owned_payload);
+            require(v04_media.size() == v03_media.size(), "LOCMAF 0.4 lost media chunks");
+            for (std::size_t i = 0; i < v04_media.size(); ++i) {
+                // The full header's property block gains one two-byte tuple:
+                // ID 18 with a one-byte sequence number, in ascending ID order.
+                const auto& a = v03_media[i];
+                const auto& b = v04_media[i];
+                require(b.size() == a.size() + 2 && b[0] == 2 && b[1] == a[1] + 2,
+                        "LOCMAF 0.4 full header must add exactly the ID 18 tuple");
+                const std::array<std::uint8_t, 2> sequence = {18, static_cast<std::uint8_t>(i + 1)};
+                const auto tuple = std::search(b.begin(), b.end(), sequence.begin(), sequence.end());
+                require(tuple != b.end(), "LOCMAF 0.4 must carry the source sequence number");
+            }
+            for (const auto& [packaging, msf] : {std::pair{MediaPackaging::kCmaf, MsfVersion::k02},
+                                                 std::pair{MediaPackaging::kLoc, MsfVersion::k02},
+                                                 std::pair{MediaPackaging::kLocmaf, MsfVersion::k01}}) {
+                auto invalid = v04;
+                invalid.media_packaging = packaging;
+                invalid.msf_version = msf;
+                bool refused = false;
+                try { Publisher rejected(invalid); }
+                catch (const std::runtime_error&) { refused = true; }
+                require(refused, "API accepted LOCMAF 0.4 outside LOCMAF packaging or under MSF-01");
+            }
+        }
         require(std::any_of(cmaf.plan.tracks.begin(), cmaf.plan.tracks.end(), [](const auto& track) {
                     return track.handler_type == "vide" && track.packaging == "cmaf";
                 }), "default video track no longer uses CMAF");

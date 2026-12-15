@@ -194,6 +194,24 @@ void validate_namespace_string(const std::string& value, std::string_view field,
     }
 }
 
+// MSF-02 section 5.2.5: semicolon-separated key=value pairs; the first
+// occurrence of a key wins.
+std::optional<std::string> packaging_metadata_value(std::string_view metadata, std::string_view key) {
+    while (!metadata.empty()) {
+        const auto end = metadata.find(';');
+        const auto pair = metadata.substr(0, end);
+        const auto equals = pair.find('=');
+        if (equals != std::string_view::npos && pair.substr(0, equals) == key) {
+            return std::string(pair.substr(equals + 1));
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        metadata.remove_prefix(end + 1);
+    }
+    return std::nullopt;
+}
+
 // Fields that exist only from MSF-02 on.
 void reject_msf02_fields_under_01(const MsfTrack& track, const std::string& where) {
     const char* present = track.packaging_metadata ? "packagingMetadata"
@@ -226,8 +244,21 @@ void validate_track(const MsfTrack& track, MsfVersion version) {
         throw std::runtime_error("MSF catalog requires a packaging value" + where);
     }
     if (track.packaging == "locmaf") {
-        if (track.locmaf_version != "0.3") {
-            throw std::runtime_error("LOCMAF requires locmafVersion 0.3" + where);
+        // LOCMAF-01 signals 0.3 in locmafVersion; LOCMAF-02 signals 0.4 as the
+        // version key of packagingMetadata and also requires initRef.
+        const auto version = track.packaging_metadata.has_value()
+            ? packaging_metadata_value(*track.packaging_metadata, "version")
+            : std::nullopt;
+        if (track.locmaf_version.has_value()) {
+            if (*track.locmaf_version != "0.3" || version.has_value()) {
+                throw std::runtime_error(
+                    "LOCMAF 0.3 requires locmafVersion 0.3 and no packagingMetadata version" + where);
+            }
+        } else if (version != "0.4") {
+            throw std::runtime_error(
+                "LOCMAF requires locmafVersion 0.3 or packagingMetadata version=0.4" + where);
+        } else if (!track.init_ref.has_value()) {
+            throw std::runtime_error("LOCMAF 0.4 requires initRef" + where);
         }
     } else if (track.locmaf_version.has_value()) {
         throw std::runtime_error("locmafVersion is forbidden outside locmaf packaging" + where);
@@ -963,7 +994,11 @@ MsfTrack make_msf_track(const TrackDescription& track,
     out.name = track.track_name;
     out.packaging = track.packaging;
     if (track.packaging == "locmaf") {
-        out.locmaf_version = "0.3";
+        if (track.locmaf_version == LocmafVersion::k04) {
+            out.packaging_metadata = "version=0.4";
+        } else {
+            out.locmaf_version = "0.3";
+        }
     }
     out.is_live = is_live;
 

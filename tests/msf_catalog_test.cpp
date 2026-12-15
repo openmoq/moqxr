@@ -91,6 +91,51 @@ int main() {
         description.handler_type = "vide";
         ok &= expect(make_msf_track(description, true).locmaf_version == "0.3",
                      "shared track factory must signal LOCMAF version");
+        description.locmaf_version = LocmafVersion::k04;
+        const auto v04 = make_msf_track(description, true);
+        ok &= expect(!v04.locmaf_version.has_value() && v04.packaging_metadata == "version=0.4",
+                     "shared track factory must signal LOCMAF 0.4 in packagingMetadata");
+    }
+    {
+        // LOCMAF-02 section 5: 0.4 is the packagingMetadata version key, an MSF-02
+        // field, and every locmaf track needs initRef.
+        MsfCatalog v04;
+        v04.version = std::string(msf_version_string(MsfVersion::k02));
+        MsfTrack track;
+        track.name = "video";
+        track.packaging = "locmaf";
+        track.role = "video";
+        track.is_live = true;
+        track.codec = "avc1.640028";
+        track.bitrate = 5000000;
+        track.framerate = 30.0;
+        track.packaging_metadata = "version=0.4";
+        v04.tracks.push_back(track);
+        ok &= throws_runtime_error(v04, "LOCMAF 0.4 must require initRef");
+        attach_init_data(v04, v04.tracks[0], "video", "AAAA");
+        ok &= expect_contains(serialize_catalog(v04), "\"packagingMetadata\":\"version=0.4\"",
+                              "LOCMAF 0.4 must serialize its packagingMetadata version");
+        ok &= expect_not_contains(serialize_catalog(v04), "locmafVersion", "LOCMAF 0.4 must not carry locmafVersion");
+        v04.tracks[0].packaging_metadata = "future=1;version=0.4;version=0.5";
+        ok &= serializes_cleanly(v04, "the first version key wins and other keys are ignored");
+        for (const std::string metadata : {"version=0.5", "future=1", "version", "Version=0.4"}) {
+            v04.tracks[0].packaging_metadata = metadata;
+            ok &= throws_runtime_error(v04, "LOCMAF must refuse packagingMetadata \"" + metadata + "\"");
+        }
+        v04.tracks[0].packaging_metadata = "version=0.4";
+        v04.tracks[0].locmaf_version = "0.3";
+        ok &= throws_runtime_error(v04, "LOCMAF must refuse both version signals");
+        v04.tracks[0].packaging_metadata.reset();
+        ok &= serializes_cleanly(v04, "LOCMAF 0.3 still serializes under draft-02");
+        auto under01 = v04;
+        under01.version = std::string(msf_version_string(MsfVersion::k01));
+        under01.tracks[0].locmaf_version.reset();
+        under01.tracks[0].packaging_metadata = "version=0.4";
+        ok &= throws_runtime_error(under01, "LOCMAF 0.4 must be refused under MSF-01");
+        v04.tracks[0].locmaf_version.reset();
+        v04.tracks[0].packaging = "cmaf";
+        v04.tracks[0].packaging_metadata = "version=0.4";
+        ok &= serializes_cleanly(v04, "other packagings define their own packagingMetadata keys");
     }
 
     const std::string json = serialize_catalog(minimal);

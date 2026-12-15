@@ -8806,7 +8806,8 @@ openmoq::publisher::LiveCatalog prepare_live_catalog(
     std::optional<std::uint32_t> video_alt_group = std::nullopt,
     MsfVersion msf_version = MsfVersion::k02,
     std::uint32_t audio_group_frames = 1,
-    const std::vector<openmoq::publisher::TrackDescription>& timeline_tracks = {}) {
+    const std::vector<openmoq::publisher::TrackDescription>& timeline_tracks = {},
+    openmoq::publisher::LocmafVersion locmaf_version = openmoq::publisher::LocmafVersion::k03) {
     if (packaging == MediaPackaging::kLoc) {
         openmoq::publisher::ParsedMp4 parsed;
         parsed.bytes.assign(init.begin(), init.end());
@@ -8829,8 +8830,9 @@ openmoq::publisher::LiveCatalog prepare_live_catalog(
         if (found == catalog.track_initializations.end()) continue;
         try {
             encoders.emplace(track.track_name,
-                std::make_unique<openmoq::publisher::LocmafEncoder>(found->init_segment));
+                std::make_unique<openmoq::publisher::LocmafEncoder>(found->init_segment, locmaf_version));
             track.packaging = "locmaf";
+            track.locmaf_version = locmaf_version;
         } catch (const openmoq::publisher::LocmafIneligible& error) {
             std::cerr << "[moqt-session] LOCMAF init ineligible, retaining CMAF for "
                       << track.track_name << ": " << error.what() << '\n';
@@ -9125,7 +9127,8 @@ TransportStatus MoqtSession::publish_live(const LiveIngestOptions& ingest,
     for (const auto& timeline : timeline_tracks) published_track_names.push_back(timeline.track_name);
     try {
         live_catalog = prepare_live_catalog(tracks, synthetic_init, media_packaging_, locmaf_encoders, loc_encoders,
-                                            std::nullopt, msf_version_, audio_group_frames_, timeline_tracks);
+                                            std::nullopt, msf_version_, audio_group_frames_, timeline_tracks,
+                                            locmaf_version_);
         if (media_packaging_ == MediaPackaging::kLoc) {
             for (auto track : tracks) {
                 track.timescale = 90000;
@@ -10522,7 +10525,8 @@ TransportStatus MoqtSession::publish_live(std::istream& input,
     for (const auto& timeline : timeline_tracks) published_track_names.push_back(timeline.track_name);
     try {
         live_catalog = prepare_live_catalog(tracks, init_segment, media_packaging_, locmaf_encoders, loc_encoders,
-                                            video_alt_group_, msf_version_, audio_group_frames_, timeline_tracks);
+                                            video_alt_group_, msf_version_, audio_group_frames_, timeline_tracks,
+                                            locmaf_version_);
     } catch (const std::runtime_error& error) {
         return TransportStatus::failure(std::string("live catalog build failed: ") + error.what());
     }

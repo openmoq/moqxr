@@ -579,6 +579,13 @@ CliOptions parse_cli_options(int argc, char** argv) {
             } else {
                 throw std::runtime_error("--packaging must be cmaf, locmaf, or loc");
             }
+        } else if (argument == "--locmaf-version") {
+            const auto value = require_value("--locmaf-version");
+            const auto version = locmaf_version_from_string(value);
+            if (!version.has_value()) {
+                throw std::runtime_error("--locmaf-version must be 0.3 or 0.4");
+            }
+            options.locmaf_version = *version;
         } else if (argument == "--msf-version") {
             const auto value = require_value("--msf-version");
             if (value == "01") {
@@ -720,6 +727,16 @@ CliOptions parse_cli_options(int argc, char** argv) {
         (options.stream_per_object || !options.split_cmaf_chunks)) {
         throw std::runtime_error("LOCMAF requires one chunk per object and one subgroup per group; "
                                  "--stream-per-object and --coalesce-cmaf-chunks are incompatible");
+    }
+
+    if (options.locmaf_version != LocmafVersion::k03) {
+        if (options.media_packaging != MediaPackaging::kLocmaf) {
+            throw std::runtime_error("--locmaf-version requires --packaging locmaf");
+        }
+        if (options.msf_version != MsfVersion::k02) {
+            throw std::runtime_error("--locmaf-version 0.4 signals its version in packagingMetadata, which "
+                                     "requires --msf-version 02");
+        }
     }
 
     if (options.audio_group_frames != 1 && options.media_packaging != MediaPackaging::kLoc) {
@@ -894,7 +911,7 @@ std::string build_usage(const char* argv0) {
            " [--dash-listen host:port] [--dash-path <prefix>] [--dash-queue-depth <count>]"
            " [--transport raw|webtransport] [--quic-stack picoquic|quicst] [--libmoq-backend auto|picoquic|mvfst|msquic] [--draft 16|18|21|22|23] [--namespace <value>] [--forward 0|1] [--timeout <seconds>]"
            " [--publish-catalog] [--sap] [--msf-timeline] [--msf-timeline-per-track] [--coalesce-cmaf-chunks] [--stream-per-object] [--paced] [--loop] [--preannounce-tracks] [--moq-impl-id] [--dump-plan] [--print-msf-urls] [--emit-dir <dir>]"
-           " [--packaging cmaf|locmaf|loc] [--msf-version 01|02] [--vod] [--catalog-republish-interval <seconds>] [--initial-group-id <N|time>] [--video-alt-group <N>] [--audio-group-frames <N>] [--drm-config <path>]"
+           " [--packaging cmaf|locmaf|loc] [--locmaf-version 0.3|0.4] [--msf-version 01|02] [--vod] [--catalog-republish-interval <seconds>] [--initial-group-id <N|time>] [--video-alt-group <N>] [--audio-group-frames <N>] [--drm-config <path>]"
            " [--publisher-priority audio=N,video=N,catalog=N,other=N]"
            " [--endpoint host:port|moqt://host:port/path|https://host:port/path]... [--url moqt://host/path#msf:ns--track] [--alpn value] [--sni value]"
            " [--webtransport-allow-missing-reset-stream-at] [--quic-idle-timeout <ms>]"

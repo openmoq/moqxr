@@ -537,6 +537,29 @@ int main() {
         ok &= expect(rejected, "LOC DASH refuses zero audio frames per group");
     }
 
+    {
+        // LOCMAF 0.4 signals its version in packagingMetadata instead of locmafVersion.
+        LiveDashIngestSession session(8, openmoq::publisher::MediaPackaging::kLocmaf, 0,
+                                      openmoq::publisher::MsfVersion::k02, 1,
+                                      openmoq::publisher::LocmafVersion::k04);
+        session.ingest("/ingest/video", make_init_segment(1));
+        session.ingest("/ingest/video", make_dash_media_fragment(1, 0, {0x11, 0x22, 0x33}));
+        const auto catalog = session.try_next_object();
+        const auto media = session.try_next_object();
+        ok &= expect(catalog.has_value() && media.has_value(), "expected DASH LOCMAF 0.4 catalog and media");
+        if (catalog) {
+            const std::string json(catalog->payload.begin(), catalog->payload.end());
+            ok &= expect(json.find("\"packagingMetadata\":\"version=0.4\"") != std::string::npos &&
+                             json.find("\"initRef\"") != std::string::npos &&
+                             json.find("locmafVersion") == std::string::npos,
+                         "expected DASH catalog LOCMAF 0.4 signaling");
+        }
+        if (media) {
+            ok &= expect(!media->payload.empty() && media->payload.front() == 2,
+                         "expected DASH LOCMAF 0.4 media to be a full header");
+        }
+    }
+
     ok &= expect_chunked_decodes("4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n", "Wikipedia");
     ok &= expect_chunked_decodes("4;token=value\r\nWiki\r\n0\r\n\r\n", "Wiki");
     ok &= expect_chunked_rejects("FFFFFFFFFFFFFFFFF\r\nx\r\n0\r\n\r\n");

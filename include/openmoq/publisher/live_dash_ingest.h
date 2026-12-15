@@ -80,6 +80,8 @@ struct LiveDashIngestConfig {
     // next group starts, as it does for every other publish_live_objects()
     // source.
     std::uint32_t audio_group_frames = 1;
+    // See PublisherConfig::locmaf_version (LOCMAF only).
+    LocmafVersion locmaf_version = LocmafVersion::k03;
 };
 
 class LiveDashIngestSession {
@@ -89,7 +91,8 @@ public:
                                    MediaPackaging packaging = MediaPackaging::kCmaf,
                                    std::uint64_t initial_group_id = 0,
                                    MsfVersion msf_version = MsfVersion::k02,
-                                   std::uint32_t audio_group_frames = 1);
+                                   std::uint32_t audio_group_frames = 1,
+                                   LocmafVersion locmaf_version = LocmafVersion::k03);
 
     void ingest(std::string path, std::span<const std::uint8_t> bytes);
     void close();
@@ -142,6 +145,7 @@ private:
     MediaPackaging media_packaging_ = MediaPackaging::kCmaf;
     MsfVersion msf_version_ = MsfVersion::k02;
     std::uint32_t audio_group_frames_ = 1;
+    LocmafVersion locmaf_version_ = LocmafVersion::k03;
     std::uint64_t initial_group_id_ = 0;
     std::map<std::string, std::unique_ptr<LocmafEncoder>> locmaf_encoders_;
     std::map<std::string, std::shared_ptr<LocTrackEncoder>> loc_encoders_;

@@ -18,6 +18,7 @@
 #include "openmoq/publisher/live_object.h"
 #include "openmoq/publisher/publisher_priority.h"
 #include "openmoq/publisher/media_packaging.h"
+#include "openmoq/publisher/locmaf_version.h"
 #include "openmoq/publisher/msf_version.h"
 #include "openmoq/publisher/moq_draft.h"
 #include "openmoq/publisher/msf_catalog.h"
@@ -163,6 +164,13 @@ struct PublisherConfig {
     // groups are not affected: they still start at each independent frame.
     // CMAF and LOCMAF refuse a value other than 1. CLI: --audio-group-frames.
     std::uint32_t audio_group_frames = 1;
+    // LOCMAF only (media_packaging == kLocmaf): the LOCMAF packaging version.
+    // 0.3 (draft-einarsson-moq-locmaf-01, the default) signals catalog
+    // locmafVersion "0.3". 0.4 (draft-einarsson-moq-locmaf-02) signals
+    // "packagingMetadata": "version=0.4" instead, which needs the MSF-02
+    // catalog, and carries each chunk's mfhd sequence number. A receiver
+    // subscribes only to a version it supports. CLI: --locmaf-version.
+    LocmafVersion locmaf_version = LocmafVersion::k03;
 };
 
 // Milliseconds since the Unix epoch, read from the system clock, for use as
