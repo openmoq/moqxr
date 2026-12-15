@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+#include "openmoq/publisher/locmaf_version.h"
+
 namespace openmoq::publisher {
 
 struct ByteSpan {
@@ -67,6 +69,8 @@ struct TrackDescription {
     std::string sample_entry_type;
     std::string track_name;
     std::string packaging = "cmaf";
+    // Meaningful only when packaging is "locmaf".
+    LocmafVersion locmaf_version = LocmafVersion::k03;
     std::string event_type;
     std::string mime_type;
     std::vector<std::string> depends;

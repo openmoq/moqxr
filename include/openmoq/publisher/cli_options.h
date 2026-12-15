@@ -9,6 +9,7 @@
 #include "openmoq/publisher/cat4moq.h"
 #include "openmoq/publisher/drm_config.h"
 #include "openmoq/publisher/media_packaging.h"
+#include "openmoq/publisher/locmaf_version.h"
 #include "openmoq/publisher/msf_version.h"
 #include "openmoq/publisher/moq_draft.h"
 #include "openmoq/publisher/publisher_priority.h"
@@ -121,6 +122,9 @@ struct CliOptions {
     MediaPackaging media_packaging = MediaPackaging::kCmaf;
     // Catalog draft: --msf-version 01|02. MSF-02 is the default.
     MsfVersion msf_version = MsfVersion::k02;
+    // --locmaf-version 0.3|0.4; see PublisherConfig::locmaf_version.
+    // --packaging locmaf only.
+    LocmafVersion locmaf_version = LocmafVersion::k03;
 };
 
 CliOptions parse_cli_options(int argc, char** argv);

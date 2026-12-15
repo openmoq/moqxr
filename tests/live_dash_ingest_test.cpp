@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <sstream>
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -535,6 +536,62 @@ int main() {
             static_cast<void>(invalid.try_next_object());
         } catch (const std::runtime_error&) { rejected = true; }
         ok &= expect(rejected, "LOC DASH refuses zero audio frames per group");
+    }
+
+    {
+        // LOCMAF 0.4 signals its version in packagingMetadata instead of locmafVersion.
+        LiveDashIngestSession session(8, openmoq::publisher::MediaPackaging::kLocmaf, 0,
+                                      openmoq::publisher::MsfVersion::k02, 1,
+                                      openmoq::publisher::LocmafVersion::k04);
+        session.ingest("/ingest/video", make_init_segment(1));
+        session.ingest("/ingest/video", make_dash_media_fragment(1, 0, {0x11, 0x22, 0x33}));
+        const auto catalog = session.try_next_object();
+        const auto media = session.try_next_object();
+        ok &= expect(catalog.has_value() && media.has_value(), "expected DASH LOCMAF 0.4 catalog and media");
+        if (catalog) {
+            const std::string json(catalog->payload.begin(), catalog->payload.end());
+            ok &= expect(json.find("\"packagingMetadata\":\"version=0.4\"") != std::string::npos &&
+                             json.find("\"initRef\"") != std::string::npos &&
+                             json.find("locmafVersion") == std::string::npos,
+                         "expected DASH catalog LOCMAF 0.4 signaling");
+        }
+        if (media) {
+            // Full header: type 2, property length, then IDs in ascending order.
+            // The fragment's mfhd sequence number is 1, so ID 18 = 1 precedes
+            // ID 10's tfdt, and nothing between them is a two-byte list.
+            const std::vector<std::uint8_t> sequence = {18, 1};
+            ok &= expect(!media->payload.empty() && media->payload.front() == 2 &&
+                             std::search(media->payload.begin(), media->payload.end(), sequence.begin(),
+                                         sequence.end()) != media->payload.end(),
+                         "expected DASH LOCMAF 0.4 media to carry the mfhd sequence number as ID 18");
+        }
+    }
+    {
+        // A 0.3 track encodes no sequence number: its media is one tuple shorter.
+        LiveDashIngestSession v03(8, openmoq::publisher::MediaPackaging::kLocmaf);
+        LiveDashIngestSession v04(8, openmoq::publisher::MediaPackaging::kLocmaf, 0,
+                                  openmoq::publisher::MsfVersion::k02, 1,
+                                  openmoq::publisher::LocmafVersion::k04);
+        for (auto* session : {&v03, &v04}) {
+            session->ingest("/ingest/video", make_init_segment(1));
+            session->ingest("/ingest/video", make_dash_media_fragment(1, 0, {0x11, 0x22, 0x33}));
+            static_cast<void>(session->try_next_object());
+        }
+        const auto media03 = v03.try_next_object();
+        const auto media04 = v04.try_next_object();
+        ok &= expect(media03.has_value() && media04.has_value() &&
+                         media04->payload.size() == media03->payload.size() + 2,
+                     "expected DASH LOCMAF 0.4 media to add exactly the ID 18 tuple");
+    }
+    for (const auto& [packaging, msf] :
+         {std::pair{openmoq::publisher::MediaPackaging::kCmaf, openmoq::publisher::MsfVersion::k02},
+          std::pair{openmoq::publisher::MediaPackaging::kLoc, openmoq::publisher::MsfVersion::k02},
+          std::pair{openmoq::publisher::MediaPackaging::kLocmaf, openmoq::publisher::MsfVersion::k01}}) {
+        bool rejected = false;
+        try {
+            LiveDashIngestSession invalid(8, packaging, 0, msf, 1, openmoq::publisher::LocmafVersion::k04);
+        } catch (const std::invalid_argument&) { rejected = true; }
+        ok &= expect(rejected, "expected DASH ingest to refuse LOCMAF 0.4 outside LOCMAF or under MSF-01");
     }
 
     ok &= expect_chunked_decodes("4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n", "Wikipedia");

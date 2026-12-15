@@ -33,7 +33,7 @@ namespace openmoq::publisher::transport {
 namespace {
 
 constexpr std::string_view kLocmafUnsupported =
-    "LOCMAF requires locmafVersion catalog signaling unavailable in the libmoq publisher; "
+    "LOCMAF requires catalog version signaling (locmafVersion or packagingMetadata) unavailable in the libmoq publisher; "
     "use the native publisher backend";
 
 // libmoq sends its own PUBLISH and SUBSCRIBE_OK and schedules its own streams,

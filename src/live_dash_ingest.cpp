@@ -307,10 +307,21 @@ LiveDashIngestSession::LiveDashIngestSession(std::size_t queue_depth,
                                              MediaPackaging packaging,
                                              std::uint64_t initial_group_id,
                                              MsfVersion msf_version,
-                                             std::uint32_t audio_group_frames)
-    : media_packaging_(packaging), msf_version_(msf_version), audio_group_frames_(audio_group_frames), queue_depth_(queue_depth == 0 ? 1 : queue_depth) {
+                                             std::uint32_t audio_group_frames,
+                                             LocmafVersion locmaf_version)
+    : media_packaging_(packaging), msf_version_(msf_version), audio_group_frames_(audio_group_frames),
+      locmaf_version_(locmaf_version), queue_depth_(queue_depth == 0 ? 1 : queue_depth) {
     if (initial_group_id > kMaxGroupId || initial_group_id > std::numeric_limits<std::size_t>::max()) {
         throw std::invalid_argument("DASH ingest initial Group ID exceeds 2^62-1");
+    }
+    if (locmaf_version != LocmafVersion::k03) {
+        if (packaging != MediaPackaging::kLocmaf) {
+            throw std::invalid_argument("DASH ingest locmaf_version applies to LOCMAF packaging only");
+        }
+        if (msf_version != MsfVersion::k02) {
+            throw std::invalid_argument(
+                "DASH ingest LOCMAF 0.4 signals its version in packagingMetadata, which requires MSF-02");
+        }
     }
     initial_group_id_ = initial_group_id;
     catalog_group_id_ = initial_group_id_;
@@ -508,8 +519,11 @@ void LiveDashIngestSession::process_box_locked(PathState& path_state,
                 track.packaging = "cmaf";
                 if (media_packaging_ == MediaPackaging::kLocmaf && index < locmaf_initializations.size()) {
                     try {
+                        // The encoder and the catalog entry both read the track's version.
+                        track.locmaf_version = locmaf_version_;
                         locmaf_encoders_.emplace(track.track_name,
-                            std::make_unique<LocmafEncoder>(locmaf_initializations[index].init_segment));
+                            std::make_unique<LocmafEncoder>(locmaf_initializations[index].init_segment,
+                                                            track.locmaf_version));
                         track.packaging = "locmaf";
                     } catch (const LocmafIneligible& error) {
                         std::cerr << "[dash-ingest] LOCMAF init ineligible for " << track.track_name
@@ -827,7 +841,7 @@ struct LiveDashIngestServer::Impl {
     explicit Impl(LiveDashIngestConfig server_config)
         : config(std::move(server_config)),
           session(config.queue_depth, config.media_packaging, config.initial_group_id, config.msf_version,
-                  config.audio_group_frames) {
+                  config.audio_group_frames, config.locmaf_version) {
         if (config.msf_timeline) {
             session.enable_msf_timeline(config.msf_timeline_per_track);
         }

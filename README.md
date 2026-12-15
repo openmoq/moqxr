@@ -55,7 +55,10 @@ Emit the catalog and packaged media objects:
 
 CMAF remains the default. Add `--packaging locmaf` to opt into
 [LOCMAF-01](docs/draft-einarsson-moq-locmaf-01.txt), packaging version `0.3`, for
-file, live stdin, SRT, or CTE LL-DASH publishing on the default backend. The
+file, live stdin, SRT, or CTE LL-DASH publishing on the default backend.
+Add `--locmaf-version 0.4` for [LOCMAF-02](docs/draft-einarsson-moq-locmaf-02.txt),
+packaging version `0.4`, which signals its version in `packagingMetadata` and
+carries the `mfhd` sequence number. The
 publisher retains CMAF initialization and encoded sample bytes, signals LOCMAF in the
 catalog, and emits full headers so late joins and queue drops do not depend on
 earlier delta objects. File input retains original CMAF chunks, including

@@ -68,6 +68,19 @@ The catalog marks converted tracks with `"packaging":"locmaf"` and
 they are not MP4 files and have no generated `*_probe.mp4` counterpart.
 Tracks that remain CMAF retain the usual `.mp4` output names.
 
+`--locmaf-version 0.4` selects [LOCMAF-02](draft-einarsson-moq-locmaf-02.txt),
+packaging version `0.4`, in place of the default `0.3`:
+
+```bash
+./build/openmoq-publisher --input sample.mp4 --packaging locmaf --locmaf-version 0.4 --emit-dir out-locmaf/
+```
+
+The catalog then carries `"packagingMetadata":"version=0.4"` and no
+`locmafVersion`, and each object carries its chunk's `mfhd` sequence number.
+A receiver subscribes only to a version it supports, so choose the version your
+players accept. `0.4` uses a catalog field added in MSF-02 and is refused with
+`--msf-version 01`.
+
 Add the same flag to the relay, live stdin, SRT, and DASH commands below.
 The input formats stay the same: fragmented MP4 for stdin, MPEG-TS for SRT,
 and CMAF/fMP4 for DASH. The default publisher backend performs the conversion;

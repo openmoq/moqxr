@@ -106,7 +106,9 @@ struct MsfTrack {
     std::map<std::string, std::string> custom_fields;
 
     std::vector<std::string> content_protection_ref_ids;     // 4.1.2
-    std::optional<std::string> locmaf_version;          // LOCMAF-01 section 5
+    // LOCMAF 0.3 (LOCMAF-01 section 5). A LOCMAF 0.4 track instead carries
+    // packaging_metadata "version=0.4" (LOCMAF-02 section 5).
+    std::optional<std::string> locmaf_version;
 };
 
 // One operation in a delta update (MSF section 5.1.6). This version emits

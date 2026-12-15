@@ -117,6 +117,12 @@ Batch preparation may retain an ineligible track as CMAF, so inspect the
 prepared plan's track packaging rather than assuming every track converted.
 See [LOCMAF constraints](quickstart.md#opt-in-to-locmaf).
 
+`PublisherConfig::locmaf_version` selects the LOCMAF packaging version:
+`LocmafVersion::k03` (the default) or `LocmafVersion::k04`, which requires
+`msf_version = MsfVersion::k02`. For DASH ingest set
+`LiveDashIngestConfig::locmaf_version` as well; the CLI sets both from
+`--locmaf-version`.
+
 For CTE DASH ingest, also set
 `LiveDashIngestConfig::media_packaging = MediaPackaging::kLocmaf` on the ingest
 server, or pass `MediaPackaging::kLocmaf` as the second constructor argument
@@ -455,7 +461,9 @@ already encoded track as `LivePackaging::kLocmaf`, supply valid LOCMAF objects
 and matching catalog/initialization data through the source, and use subgroup
 zero. The native session keeps the subgroup open across objects, overriding
 `final_in_subgroup` for LOCMAF tracks. Callers own header state and recovery;
-full headers on every object match the built-in producers' behavior.
+full headers on every object match the built-in producers' behavior. Callers
+also signal the LOCMAF version in their catalog: `locmafVersion` for `0.3`,
+`packagingMetadata` `version=0.4` for `0.4`.
 
 LOCMAF sources reject `LiveCatalogMode::kSourceObject` and RAW media track
 declarations. The libmoq backend rejects LOCMAF as well. Use file/stream

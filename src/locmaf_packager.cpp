@@ -105,7 +105,9 @@ PublishPlan prepare_locmaf_plan(const ParsedMp4& parsed, const PublisherConfig& 
             [&](const auto& entry) { return entry.track_name == track.track_name; });
         if (init == original.track_initializations.end()) continue;
         try {
-            LocmafEncoder encoder(init->init_segment);
+            // The encoder and the catalog entry both read the track's version.
+            track.locmaf_version = config.locmaf_version;
+            LocmafEncoder encoder(init->init_segment, track.locmaf_version);
             struct Converted {
                 std::size_t index;
                 std::size_t group;
