@@ -172,7 +172,7 @@ picoquic package (which brings its picotls) together with OpenSSL.
 
 [quicst](https://github.com/mondain/quicst) is a second transport for Raw QUIC and WebTransport. It needs no picoquic, picotls or moq5. OpenSSL is still required, for authorization and content protection.
 
-Unpack a quicst release (0.2.1 or later), or build a source checkout with `cargo build --release -p quic-capi`, then point the build at it:
+Unpack a quicst release (0.2.1 or later), or build a source checkout with `cargo build --release -p quicst-clib` (`-p quic-capi` up to quicst 0.3.0), then point the build at it:
 
 ```sh
 cmake -S . -B build -DOPENMOQ_ENABLE_QUICST=ON -DOPENMOQ_QUICST_ROOT=/path/to/quicst \

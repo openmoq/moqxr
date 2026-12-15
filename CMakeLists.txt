@@ -30,7 +30,7 @@ option(OPENMOQ_USE_SYSTEM_PICOQUIC
 # The quicst QUIC library (https://github.com/mondain/quicst) as a second
 # transport for raw QUIC and WebTransport. OPENMOQ_QUICST_ROOT is an unpacked
 # quicst release (include/, native/<platform>/) or a source checkout in which
-# `cargo build --release -p quic-capi` has run.
+# `cargo build --release -p quicst-clib` (quic-capi up to quicst 0.3.0) has run.
 option(OPENMOQ_ENABLE_QUICST "Build the quicst transport" OFF)
 set(OPENMOQ_QUICST_ROOT "" CACHE PATH "quicst release directory or source checkout")
 option(OPENMOQ_RUN_PICOQUIC_SMOKE_TESTS "Build and run picoquic loopback smoke tests" OFF)
