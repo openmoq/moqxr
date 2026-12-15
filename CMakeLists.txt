@@ -61,6 +61,13 @@ option(OPENMOQ_LIBMOQ_ENABLE_MSQUIC "Build libmoq's MsQuic adapter for --libmoq-
 set(OPENMOQ_MSQUIC_ROOT "" CACHE PATH
     "msquic checkout with a built library, for OPENMOQ_LIBMOQ_ENABLE_MSQUIC (empty: installed package)")
 
+# Same for libmoq's quicst adapter (raw QUIC and WebTransport): the sans-I/O
+# quicst engine through its C API. It shares OPENMOQ_QUICST_ROOT with
+# OPENMOQ_ENABLE_QUICST, but needs a quicst checkout (not an unpacked release);
+# the cdylib is
+# built there with cargo (needs a Rust toolchain) if it is not already.
+option(OPENMOQ_LIBMOQ_ENABLE_QUICST "Build libmoq's quicst adapter for --libmoq-backend quicst" OFF)
+
 # Install rules default to ON only for top-level builds; when moqxr is vendored
 # via add_subdirectory or FetchContent, the consuming project owns the install
 # stage. PROJECT_IS_TOP_LEVEL requires CMake 3.21, so derive it to keep the
@@ -264,8 +271,10 @@ if(NOT OPENMOQ_LIBMOQ_SOURCE_DIR AND OPENMOQ_USE_LIBMOQ_PUBLISHER)
     set(OPENMOQ_RESOLVED_LIBMOQ_SOURCE_DIR
         "${CMAKE_CURRENT_BINARY_DIR}/_deps/moq5-src")
     FetchContent_Declare(moq5
-        GIT_REPOSITORY https://github.com/openmoq/moq5.git
-        GIT_TAG main
+        # TEMPORARY: fork branch carrying the quicst adapter until it lands in
+        # openmoq/moq5. Restore openmoq/moq5.git and main before merging.
+        GIT_REPOSITORY https://github.com/mondain/moq5.git
+        GIT_TAG feat/quicst-backend
         GIT_SHALLOW TRUE
         GIT_PROGRESS TRUE
         GIT_SUBMODULES_RECURSE TRUE
@@ -628,6 +637,17 @@ if(_openmoq_configure_libmoq)
         set(OPENMOQ_HAS_LIBMOQ_MSQUIC ON)
     endif()
 
+    set(OPENMOQ_HAS_LIBMOQ_QUICST OFF)
+    if(OPENMOQ_LIBMOQ_ENABLE_QUICST)
+        if(NOT OPENMOQ_QUICST_ROOT)
+            message(FATAL_ERROR
+                "OPENMOQ_LIBMOQ_ENABLE_QUICST=ON needs OPENMOQ_QUICST_ROOT (quicst checkout)")
+        endif()
+        set(MOQ_BUILD_QUICST_MANAGED ON CACHE BOOL "" FORCE)
+        set(MOQ_QUICST_ROOT "${OPENMOQ_QUICST_ROOT}" CACHE PATH "" FORCE)
+        set(OPENMOQ_HAS_LIBMOQ_QUICST ON)
+    endif()
+
     if(_openmoq_managed_libmoq)
         FetchContent_MakeAvailable(moq5)
         add_subdirectory("${OPENMOQ_RESOLVED_LIBMOQ_SOURCE_DIR}"
@@ -839,6 +859,9 @@ if(OPENMOQ_HAS_LIBMOQ AND TARGET moq::service)
     if(OPENMOQ_HAS_LIBMOQ_MSQUIC)
         target_compile_definitions(openmoq_publisher_lib PRIVATE OPENMOQ_HAS_LIBMOQ_MSQUIC=1)
     endif()
+    if(OPENMOQ_HAS_LIBMOQ_QUICST)
+        target_compile_definitions(openmoq_publisher_lib PRIVATE OPENMOQ_HAS_LIBMOQ_QUICST=1)
+    endif()
     target_link_libraries(openmoq_publisher_lib PRIVATE moq::service)
     if(OPENMOQ_USE_LIBMOQ_PUBLISHER)
         set(OPENMOQ_ENABLE_LIBMOQ_PUBLISHER ON)
@@ -855,6 +878,7 @@ message(STATUS "OpenMOQ: libmoq available .......... ${OPENMOQ_HAS_LIBMOQ}")
 if(OPENMOQ_HAS_LIBMOQ)
     message(STATUS "OpenMOQ: libmoq mvfst backend ....... ${OPENMOQ_HAS_LIBMOQ_MVFST}")
     message(STATUS "OpenMOQ: libmoq msquic backend ...... ${OPENMOQ_HAS_LIBMOQ_MSQUIC}")
+    message(STATUS "OpenMOQ: libmoq quicst backend ...... ${OPENMOQ_HAS_LIBMOQ_QUICST}")
 endif()
 if(OPENMOQ_ENABLE_LIBMOQ_PUBLISHER)
     message(STATUS "OpenMOQ: publish backend .......... libmoq (OPENMOQ_USE_LIBMOQ_PUBLISHER=ON)")
@@ -1159,6 +1183,10 @@ if(OPENMOQ_BUILD_TESTS)
         )
         target_compile_definitions(openmoq-publisher-libmoq-translation-tests PRIVATE OPENMOQ_HAS_LIBMOQ=1)
         target_link_libraries(openmoq-publisher-libmoq-translation-tests PRIVATE openmoq_publisher_lib moq::service)
+        if(OPENMOQ_HAS_LIBMOQ_QUICST)
+            target_compile_definitions(openmoq-publisher-libmoq-translation-tests PRIVATE
+                OPENMOQ_HAS_LIBMOQ_QUICST=1)
+        endif()
         add_test(NAME openmoq-publisher-libmoq-translation-tests COMMAND openmoq-publisher-libmoq-translation-tests)
 
         add_executable(openmoq-publisher-libmoq-auth-dpop-tests

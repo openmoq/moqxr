@@ -23,12 +23,14 @@ enum class TransportKind {
 // a build with OPENMOQ_LIBMOQ_ENABLE_MVFST=ON. kMsquic selects Microsoft's
 // MsQuic; also raw QUIC only, needs OPENMOQ_LIBMOQ_ENABLE_MSQUIC=ON, and
 // verifies against the platform trust store only (no --ca, no --sni
-// override). Ignored by the legacy MoqtSession path.
+// override). kQuicst selects the quicst engine (sans-I/O, MIT), raw QUIC or WebTransport; needs
+// OPENMOQ_LIBMOQ_ENABLE_QUICST=ON. Ignored by the legacy MoqtSession path.
 enum class LibmoqBackend {
     kAuto,
     kPicoquic,
     kMvfst,
     kMsquic,
+    kQuicst,
 };
 
 // QUIC library behind the MoqtSession publish path. kAuto is picoquic when the

@@ -802,6 +802,14 @@ TransportStatus connect_and_attach(const PublisherConfig& config,
             ep_cfg.backend = MOQ_TRANSPORT_BACKEND_MSQUIC;
             break;
 #endif
+        case LibmoqBackend::kQuicst:
+#ifndef OPENMOQ_HAS_LIBMOQ_QUICST
+            return TransportStatus::failure(
+                "--libmoq-backend quicst needs a build with OPENMOQ_LIBMOQ_ENABLE_QUICST=ON");
+#else
+            ep_cfg.backend = MOQ_TRANSPORT_BACKEND_QUICST;
+            break;
+#endif
     }
     moq_version_t versions[1] = {version};
     ep_cfg.versions.struct_size = sizeof(ep_cfg.versions);

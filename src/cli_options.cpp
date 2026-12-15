@@ -111,8 +111,11 @@ transport::LibmoqBackend parse_libmoq_backend(std::string_view value) {
     if (value == "msquic") {
         return transport::LibmoqBackend::kMsquic;
     }
+    if (value == "quicst") {
+        return transport::LibmoqBackend::kQuicst;
+    }
 
-    throw std::runtime_error("unsupported --libmoq-backend value: expected auto, picoquic, mvfst or msquic");
+    throw std::runtime_error("unsupported --libmoq-backend value: expected auto, picoquic, mvfst, msquic or quicst");
 }
 
 transport::QuicStack parse_quic_stack(std::string_view value) {
@@ -909,7 +912,7 @@ std::string build_usage(const char* argv0) {
     return build_version_banner() + "\nUsage: " + argv0 +
            " --input <mp4|-> [--live-source auto|stdin|srt|dash] [--srt-config <path>]"
            " [--dash-listen host:port] [--dash-path <prefix>] [--dash-queue-depth <count>]"
-           " [--transport raw|webtransport] [--quic-stack picoquic|quicst] [--libmoq-backend auto|picoquic|mvfst|msquic] [--draft 16|18|21|22|23] [--namespace <value>] [--forward 0|1] [--timeout <seconds>]"
+           " [--transport raw|webtransport] [--quic-stack picoquic|quicst] [--libmoq-backend auto|picoquic|mvfst|msquic|quicst] [--draft 16|18|21|22|23] [--namespace <value>] [--forward 0|1] [--timeout <seconds>]"
            " [--publish-catalog] [--sap] [--msf-timeline] [--msf-timeline-per-track] [--coalesce-cmaf-chunks] [--stream-per-object] [--paced] [--loop] [--preannounce-tracks] [--moq-impl-id] [--dump-plan] [--print-msf-urls] [--emit-dir <dir>]"
            " [--packaging cmaf|locmaf|loc] [--locmaf-version 0.3|0.4] [--msf-version 01|02] [--vod] [--catalog-republish-interval <seconds>] [--initial-group-id <N|time>] [--video-alt-group <N>] [--audio-group-frames <N>] [--drm-config <path>]"
            " [--publisher-priority audio=N,video=N,catalog=N,other=N]"
