@@ -13588,6 +13588,38 @@ int main() {
             ok &= expect(written("\"locmafVersion\":\"0.3\"") && !written("packagingMetadata"),
                          "expected LOCMAF 0.3 stdin catalog to signal locmafVersion only");
         }
+        // The media must match the catalog: a 0.4 full header carries the
+        // fixture's nonzero mfhd sequence number as ID 18, a 0.3 header never.
+        std::size_t headers = 0;
+        bool all_match = true;
+        for (const auto& write : transport.writes) {
+            if (write.stream_id == 0 || write.bytes.empty()) continue;
+            std::uint64_t type, alias, group, object, length;
+            std::vector<std::uint8_t> payload;
+            if (!decode_object_stream_fields(write.bytes, type, alias, group, object, length, payload) ||
+                payload.empty() || payload.front() != 2) {
+                continue;
+            }
+            using openmoq::publisher::transport::decode_vi64;
+            std::size_t offset = 1;
+            std::uint64_t block = 0;
+            bool has_sequence = false;
+            if (!decode_vi64(payload, offset, block) || block > payload.size() - offset) {
+                all_match = false;
+                continue;
+            }
+            const std::size_t end = offset + static_cast<std::size_t>(block);
+            while (offset < end) {
+                std::uint64_t id = 0, value = 0;
+                if (!decode_vi64(payload, offset, id) || !decode_vi64(payload, offset, value)) break;
+                if (id & 1U) offset += static_cast<std::size_t>(value);  // odd ID: value was the byte length
+                if (id == 18) has_sequence = value != 0;
+            }
+            ++headers;
+            all_match &= has_sequence == (locmaf_version == LocmafVersion::k04);
+        }
+        ok &= expect(headers >= 2 && all_match,
+                     "expected LOCMAF stdin media headers to carry ID 18 exactly when the catalog says 0.4");
     }
 
     {

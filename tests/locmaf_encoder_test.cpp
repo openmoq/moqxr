@@ -197,6 +197,22 @@ int main() {
       check(e.encode(inside, 0, 0).size() ==
                 b.encode(with_styp, 1, 0).size() + 1 + 1 + 5,
             "0.4 keeps a box between styp and moof");
+      // The drop also applies when the chunk falls back to rawBoxes, here
+      // because a box follows the mdat.
+      const std::vector<uint8_t> after = {0, 0, 0, 8, 'f', 'r', 'e', 'e'};
+      auto raw_trailing = with_trailing;
+      raw_trailing.insert(raw_trailing.end(), after.begin(), after.end());
+      auto raw_expected = with_styp;
+      raw_expected.insert(raw_expected.end(), after.begin(), after.end());
+      raw_expected.insert(raw_expected.begin(), 4);
+      LocmafEncoder f(init03, LocmafVersion::k04);
+      check(f.encode(raw_trailing, 0, 0) == raw_expected,
+            "0.4 rawBoxes must not carry a box ahead of the segment's styp");
+      auto raw03 = raw_trailing;
+      raw03.insert(raw03.begin(), 4);
+      LocmafEncoder g(init03);
+      check(g.encode(raw_trailing, 0, 0) == raw03,
+            "0.3 rawBoxes carries the whole chunk");
     }
     const auto init = read(root / "single-sample/init.mp4");
     const auto chunk = read(root / "single-sample/canonical/g000_o000.cmfc");

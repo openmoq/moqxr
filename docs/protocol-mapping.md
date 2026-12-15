@@ -94,11 +94,14 @@ draft selection remains independent of media packaging; CMAF remains the default
   `initRef`/`initDataList` mechanism carries a single-track CMAF initialization
   segment; `0.4` requires `initRef`.
 - Version `0.4` carries the `mfhd` sequence number (LOCMAF-02 sections 10.1
-  and 12.3): a full header holds a nonzero value as field ID 18, and a delta
-  header holds a change of step from the previous chunk as field ID 20. A box
-  that precedes a segment's `styp` follows the previous segment's last `mdat`
-  and is not carried (section 8.4). A chunk with boxes between its `moof` and
-  `mdat` is already carried as `rawBoxes` in both versions.
+  and 12.3). The publisher sends full headers only, so each object holds a
+  nonzero value as field ID 18. The standalone encoder's delta headers hold a
+  change of step from the previous chunk as field ID 20.
+- In version `0.4`, a box that precedes a segment's `styp` follows the
+  previous segment's last `mdat` and is not carried, in a compact or a
+  `rawBoxes` Object (section 8.4). The first such drop on a track is logged.
+  A chunk with boxes between its `moof` and `mdat` is carried as `rawBoxes`
+  in both versions.
 - Each object carries one chunk. Objects in a group use a single ordered
   subgroup, subgroup zero. The integrated publisher forces full headers on
   every encoded chunk; it does not publish delta-dependent chunks. The

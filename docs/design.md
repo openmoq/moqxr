@@ -38,8 +38,9 @@ without earlier delta state. The standalone encoder supports deltas, but
 publishing them is deferred until recovery and cache behavior are validated.
 
 `LocmafVersion` selects the packaging version. It is a per-track field of
-`TrackDescription`, set wherever a track becomes `locmaf`, so the encoder and
-`make_msf_track()` read one value: `0.4` adds the sequence-number fields and
+`TrackDescription`. Each path that converts a track (batch, the shared live
+stdin and SRT catalog setup, DASH ingest) sets it first and builds the
+track's encoder from it, so the encoder and `make_msf_track()` read one value: `0.4` adds the sequence-number fields and
 signals `packagingMetadata` instead of `locmafVersion`. `0.3` stays the default
 while players that only read `locmafVersion` remain in use.
 

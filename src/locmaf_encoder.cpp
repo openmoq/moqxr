@@ -1,6 +1,7 @@
 #include "openmoq/publisher/locmaf_encoder.h"
 #include <algorithm>
 #include <array>
+#include <iostream>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -397,6 +398,7 @@ struct LocmafEncoder::State {
   uint32_t sequence = 0;
   int64_t step = 0;
   bool anchored = false;
+  bool warned_trailing = false;
 };
 LocmafEncoder::LocmafEncoder(Span init, LocmafVersion version)
     : state_(std::make_unique<State>()) {
@@ -413,10 +415,29 @@ void LocmafEncoder::reset() {
 }
 Bytes LocmafEncoder::encode(Span chunk, uint64_t group, uint64_t object,
                             bool force_full) {
-  const auto top = boxes(chunk);
+  auto top = boxes(chunk);
   if (top.empty())
     bad("LOCMAF: empty chunk");
   excluded(top, true);
+  if (state_->version == LocmafVersion::k04) {
+    // LOCMAF-02 section 8.4: a box after a segment's last mdat precedes no
+    // moof of that segment and is not carried, in a compact or a rawBoxes
+    // Object. Such a box arrives here ahead of the next segment's styp.
+    const auto moof = std::find_if(top.begin(), top.end(),
+                                   [](const Box &b) { return b.type == "moof"; });
+    const auto styp = std::find_if(std::make_reverse_iterator(moof), top.rend(),
+                                   [](const Box &b) { return b.type == "styp"; });
+    if (styp != top.rend() && std::prev(styp.base()) != top.begin()) {
+      const auto first = std::prev(styp.base());
+      if (!state_->warned_trailing) {
+        state_->warned_trailing = true;
+        std::cerr << "[locmaf] not carrying a box that follows a segment's last mdat "
+                     "(LOCMAF-02 section 8.4); further drops on this track are not logged\n";
+      }
+      chunk = chunk.subspan(static_cast<size_t>(first->all.data() - chunk.data()));
+      top.erase(top.begin(), first);
+    }
+  }
   Parsed p;
   try {
     p = parse(top, state_->context);
@@ -428,15 +449,6 @@ Bytes LocmafEncoder::encode(Span chunk, uint64_t group, uint64_t object,
   }
   const auto &s = *state_;
   const bool v04 = s.version == LocmafVersion::k04;
-  if (v04) {
-    // LOCMAF-02 section 8.4: a box after a segment's last mdat precedes no
-    // moof of that segment and is not carried. Such a box arrives here ahead
-    // of the next segment's styp.
-    auto styp = std::find_if(p.prefix.rbegin(), p.prefix.rend(),
-                             [](const Box &b) { return b.type == "styp"; });
-    if (styp != p.prefix.rend())
-      p.prefix.erase(p.prefix.begin(), std::prev(styp.base()));
-  }
   const bool full = force_full || !s.anchored || group != s.group ||
                     s.object == UINT64_MAX || object != s.object + 1 ||
                     s.duration > UINT64_MAX - s.bmdt ||
