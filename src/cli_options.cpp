@@ -330,6 +330,7 @@ CliOptions parse_cli_options(int argc, char** argv) {
     bool transport_set = false;
     bool retry_set = false;
     bool initial_group_id_set = false;
+    bool locmaf_version_given = false;
     std::optional<cat4moq::Profile> auth_profile;
     std::optional<std::uint64_t> auth_token_type;
     std::optional<std::filesystem::path> auth_token_file;
@@ -586,6 +587,7 @@ CliOptions parse_cli_options(int argc, char** argv) {
                 throw std::runtime_error("--locmaf-version must be 0.3 or 0.4");
             }
             options.locmaf_version = *version;
+            locmaf_version_given = true;
         } else if (argument == "--msf-version") {
             const auto value = require_value("--msf-version");
             if (value == "01") {
@@ -729,10 +731,10 @@ CliOptions parse_cli_options(int argc, char** argv) {
                                  "--stream-per-object and --coalesce-cmaf-chunks are incompatible");
     }
 
+    if (locmaf_version_given && options.media_packaging != MediaPackaging::kLocmaf) {
+        throw std::runtime_error("--locmaf-version requires --packaging locmaf");
+    }
     if (options.locmaf_version != LocmafVersion::k03) {
-        if (options.media_packaging != MediaPackaging::kLocmaf) {
-            throw std::runtime_error("--locmaf-version requires --packaging locmaf");
-        }
         if (options.msf_version != MsfVersion::k02) {
             throw std::runtime_error("--locmaf-version 0.4 signals its version in packagingMetadata, which "
                                      "requires --msf-version 02");

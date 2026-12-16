@@ -825,11 +825,16 @@ int main() {
                            "expected --locmaf-version \"" + value + "\" to be rejected");
     }
     for (const std::string packaging : {"cmaf", "loc"}) {
-        ok &= parse_throws({"openmoq-publisher", "--input", "sample.mp4", "--packaging", packaging,
-                            "--locmaf-version", "0.4"},
-                           "--locmaf-version requires --packaging locmaf",
-                           "expected --locmaf-version 0.4 to be rejected with " + packaging);
+        for (const std::string value : {"0.3", "0.4"}) {
+            ok &= parse_throws({"openmoq-publisher", "--input", "sample.mp4", "--packaging", packaging,
+                                "--locmaf-version", value},
+                               "--locmaf-version requires --packaging locmaf",
+                               "expected --locmaf-version " + value + " to be rejected with " + packaging);
+        }
     }
+    ok &= parse_throws({"openmoq-publisher", "--input", "sample.mp4", "--locmaf-version", "0.3"},
+                       "--locmaf-version requires --packaging locmaf",
+                       "expected --locmaf-version 0.3 to be rejected with the default CMAF packaging");
     ok &= parse_throws({"openmoq-publisher", "--input", "sample.mp4", "--packaging", "locmaf",
                         "--locmaf-version", "0.4", "--msf-version", "01"},
                        "requires --msf-version 02",
