@@ -12,6 +12,7 @@
 #include "../loc_packager.h"
 #include "../loop_timestamps.h"
 #include "live_input.h"
+#include "relay_authority.h"
 #include "stream_reset_codes.h"
 
 #include <algorithm>
@@ -14450,7 +14451,7 @@ TransportStatus MoqtSession::ensure_setup(openmoq::publisher::DraftVersion draft
         return status;
     }
 
-    std::string authority = endpoint_->host + ":" + std::to_string(endpoint_->port);
+    const std::string authority = relay_authority(endpoint_->host, endpoint_->port);
     const std::uint64_t max_request_id =
         endpoint_->transport == openmoq::publisher::transport::TransportKind::kWebTransport ? 128 : 100;
     const AuthorizationValues setup_auth = setup_authorization(draft);

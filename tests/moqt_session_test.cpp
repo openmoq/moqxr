@@ -3735,6 +3735,32 @@ int main() {
         }
     }
 
+    // The AUTHORITY in SETUP leaves out the default port, as a URI without a
+    // port does, and keeps any other port. Relays can route on the exact value.
+    for (const auto draft : {DraftVersion::kDraft14, DraftVersion::kDraft16, DraftVersion::kDraft17, DraftVersion::kDraft18, DraftVersion::kDraft21, DraftVersion::kDraft22, DraftVersion::kDraft23}) {
+        const bool modern = draft == DraftVersion::kDraft17 || draft18_family(draft);
+        for (const std::uint16_t port : {std::uint16_t{443}, std::uint16_t{4433}}) {
+            EndpointConfig port_endpoint = endpoint;
+            port_endpoint.port = port;
+            MockTransport transport;
+            transport.reads[modern ? 3 : 0].push_back(encode_server_setup_message({.draft = draft, .max_request_id = 8}));
+            MoqtSession session(transport, "interop", true, false, false, std::chrono::seconds(1));
+            ok &= expect(session.connect(port_endpoint, tls).ok, "authority port transport connects");
+            const auto input_bytes = concat({make_live_init_mp4(), make_live_media_fragment(0, 0xAB)});
+            std::istringstream input(std::string(input_bytes.begin(), input_bytes.end()));
+            (void)session.publish_live(input, draft, true);
+            std::string written;
+            if (!transport.writes.empty()) {
+                written.assign(transport.writes[0].bytes.begin(), transport.writes[0].bytes.end());
+            }
+            const std::string label = std::string(openmoq::publisher::to_string(draft)) + " port " + std::to_string(port);
+            const bool sent = port == 443 ? written.find("example.com") != std::string::npos &&
+                                                written.find("example.com:") == std::string::npos
+                                          : written.find("example.com:4433") != std::string::npos;
+            ok &= expect(sent, label + " SETUP authority names only a port other than 443");
+        }
+    }
+
     const std::vector<std::uint8_t> source_bytes = {'I', 'N', 'I', 'T', 'M', 'S', 'G'};
     auto status = TransportStatus::success();
     {
