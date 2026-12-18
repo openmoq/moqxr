@@ -1088,6 +1088,12 @@ if(OPENMOQ_BUILD_TESTS)
     )
     add_test(NAME openmoq-publisher-peer-close-tests COMMAND openmoq-publisher-peer-close-tests)
 
+    add_executable(openmoq-publisher-relay-authority-tests tests/relay_authority_test.cpp)
+    target_include_directories(openmoq-publisher-relay-authority-tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/transport"
+    )
+    add_test(NAME openmoq-publisher-relay-authority-tests COMMAND openmoq-publisher-relay-authority-tests)
+
     add_executable(openmoq-publisher-connect-failure-kind-tests tests/connect_failure_kind_test.cpp)
     target_link_libraries(openmoq-publisher-connect-failure-kind-tests PRIVATE openmoq_publisher_lib)
     target_include_directories(openmoq-publisher-connect-failure-kind-tests PRIVATE
