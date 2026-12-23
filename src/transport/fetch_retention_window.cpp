@@ -1,6 +1,7 @@
 #include "openmoq/publisher/transport/fetch_retention_window.h"
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -40,6 +41,8 @@ void FetchRetentionWindow::retain(const std::string& track_name,
         while (!track.groups.empty() && track.groups.begin()->first <= object.group_id) {
             evict_group(track, track.groups.begin());
         }
+        // The late Object shows that an evicted Group was longer than kept.
+        track.last_evicted.reset();
         return;
     }
     if (track.incomplete_group == object.group_id) return;
@@ -84,6 +87,8 @@ void FetchRetentionWindow::drop_through(Track& track, std::uint64_t group_id) {
         evict_group(track, track.groups.begin());
     }
     track.incomplete_group = group_id;
+    // A hole: the evicted Groups' last kept Objects are not their real ends.
+    track.last_evicted.reset();
 }
 
 void FetchRetentionWindow::lost_before(const std::string& track_name, std::uint64_t group, std::uint64_t object) {
@@ -106,6 +111,10 @@ void FetchRetentionWindow::evict_group(Track& track, std::map<std::uint64_t, Gro
     // An evicted Group that is still being published loses its next Objects
     // too, so that it is never served with a hole.
     if (track.has_current && group->first == track.current_group) track.incomplete_group = group->first;
+    if (track.has_current && group->first < track.current_group && !group->second.objects.empty() &&
+        (!track.last_evicted || track.last_evicted->group_id < group->first)) {
+        track.last_evicted = RetainedLocation{group->first, group->second.objects.rbegin()->first};
+    }
     track.groups.erase(group);
 }
 
@@ -143,6 +152,12 @@ std::optional<RetainedLocation> FetchRetentionWindow::largest(const std::string&
         }
     }
     return std::nullopt;
+}
+
+std::optional<RetainedLocation> FetchRetentionWindow::last_evicted(const std::string& track_name) const {
+    const auto track = tracks_.find(track_name);
+    if (track == tracks_.end()) return std::nullopt;
+    return track->second.last_evicted;
 }
 
 std::vector<RetainedLocation> FetchRetentionWindow::locations(const std::string& track_name,
@@ -185,7 +200,33 @@ std::variant<MediaFetchRange, MediaFetchRefusal> resolve_media_fetch(const Fetch
     const bool inverted = end.object_id == 0 ? start.group_id > end.group_id : !(start < end);
     if (inverted) return MediaFetchRefusal{kInvalidRange, "fetch range is empty or inverted"};
     if (*largest < start) return MediaFetchRefusal{kInvalidRange, "fetch start is past the largest object"};
-    if (start < *oldest) return MediaFetchRefusal{kInvalidRange, "fetch start is outside the retention window"};
+    MediaFetchRange range;
+    if (start < *oldest) {
+        // Draft 18 section 11.4.4: the evicted part is unknown, not
+        // non-existent, so it is marked as such and never left out silently.
+        // The marker must be the first item, which a descending response
+        // cannot give.
+        if (descending) return MediaFetchRefusal{kInvalidRange, "fetch start is outside the retention window"};
+        // Up to the end of the Group before the oldest kept one: its real
+        // last Object when the window saw it leave whole, else the largest
+        // Object ID, so that no Object of that Group reads as non-existent.
+        constexpr std::uint64_t kLastObjectId = std::numeric_limits<std::uint64_t>::max();
+        const auto evicted = window.last_evicted(track);
+        RetainedLocation boundary{oldest->group_id, oldest->object_id - 1};
+        if (oldest->object_id == 0) {
+            boundary = RetainedLocation{oldest->group_id - 1,
+                                        evicted && evicted->group_id == oldest->group_id - 1 ? evicted->object_id
+                                                                                             : kLastObjectId};
+        }
+        // Or up to the last requested Location, when the whole range was evicted.
+        const RetainedLocation last_requested =
+            end.object_id == 0 ? RetainedLocation{end.group_id, kLastObjectId}
+                               : RetainedLocation{end.group_id, end.object_id - 1};
+        // A start past the real end of that Group asks only for Objects that
+        // do not exist before the oldest kept one: no marker then.
+        if (!(boundary < start)) range.unknown_through = std::min(boundary, last_requested);
+        start = *oldest;
+    }
 
     const RetainedLocation past_largest{largest->group_id, largest->object_id + 1};
     const bool beyond = end.object_id == 0 ? end.group_id >= largest->group_id : past_largest < end;
@@ -193,7 +234,6 @@ std::variant<MediaFetchRange, MediaFetchRefusal> resolve_media_fetch(const Fetch
     // Draft 18 section 10.12.3: FETCH_OK carries the requested End unless the
     // range extends beyond published data. A range without an Object is
     // answered with an empty response.
-    MediaFetchRange range;
     range.objects = window.locations(track, start, end);
     range.end = end;
     if (descending) {

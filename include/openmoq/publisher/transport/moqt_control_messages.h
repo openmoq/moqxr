@@ -290,6 +290,16 @@ std::vector<std::uint8_t> encode_fetch_object(DraftVersion draft,
                                               std::optional<FetchObjectPrior> prior = std::nullopt,
                                               std::uint64_t subgroup_id = 0,
                                               std::span<const ObjectProperty> properties = {});
+// Fetch stream End of Range marker (draft 18 section 11.4.4): Serialization
+// Flags 0x10C (End of Unknown Range) or 0x8C (End of Non-Existent Range), then
+// the Group ID and Object ID of the range's last Location, inclusive. Only
+// as the first item after FETCH_HEADER, where both IDs are absolute; the next
+// Object is then written with this Location as its prior. Draft 17 and later
+// (vi64 IDs up to 2^64 - 1); throws std::invalid_argument otherwise.
+std::vector<std::uint8_t> encode_fetch_end_of_range(DraftVersion draft,
+                                                    std::uint64_t group_id,
+                                                    std::uint64_t object_id,
+                                                    bool unknown);
 bool decode_vi64(std::span<const std::uint8_t> bytes, std::size_t& offset, std::uint64_t& value);
 bool decode_varint(std::span<const std::uint8_t> bytes, std::size_t& offset, std::uint64_t& value);
 // Validates datagram framing before a publisher discards unknown-alias objects.

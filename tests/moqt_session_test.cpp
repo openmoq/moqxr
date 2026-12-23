@@ -4374,10 +4374,20 @@ int main() {
             if (group == 3) object.properties = properties;
             return object;
         };
-        // The bytes a FETCH stream carries for these Objects, in this order.
-        const auto expected_stream = [&](std::uint64_t request_id, const std::vector<std::pair<std::size_t, std::size_t>>& at) {
+        // The bytes a FETCH stream carries for these Objects, in this order,
+        // after an End of Unknown Range marker through `unknown_through` if
+        // set (draft 18 section 11.4.4).
+        const auto expected_stream = [&](std::uint64_t request_id, const std::vector<std::pair<std::size_t, std::size_t>>& at,
+                                         std::optional<std::pair<std::uint64_t, std::uint64_t>> unknown_through =
+                                             std::nullopt) {
             auto bytes = encode_fetch_header(draft, request_id);
             std::optional<FetchObjectPrior> prior;
+            if (unknown_through) {
+                const auto marker = openmoq::publisher::transport::encode_fetch_end_of_range(
+                    draft, unknown_through->first, unknown_through->second, true);
+                bytes.insert(bytes.end(), marker.begin(), marker.end());
+                prior = FetchObjectPrior{unknown_through->first, unknown_through->second, false};
+            }
             for (const auto& [group, id] : at) {
                 const LiveObject object = media_object(group, id);
                 const auto encoded = encode_fetch_object(draft, group, id, 128, object.payload, prior,
@@ -4505,7 +4515,9 @@ int main() {
                  {13, standalone_fetch(7, {5, 0, 6, 0})},
                  {17, standalone_fetch(9, {3, 1, 9, 0})},
                  {21, standalone_fetch(11, {2, 0, 2, 0})},
-                 {25, standalone_fetch(13, {2, 5, 2, 9})}});
+                 {25, standalone_fetch(13, {2, 5, 2, 9})},
+                 {29, standalone_fetch(15, {0, 0, 0, 2})},
+                 {33, standalone_fetch(17, {0, 3, 1, 0})}});
             MockTransport& transport = result.transport;
             ok &= expect(result.status.ok, "D18 media FETCH session publishes: " + result.status.message);
             ok &= expect(fetch_ok_on(transport, 5, 3, 3), "in window: FETCH {2,0}..{3,0} gets FETCH_OK ending at {3,3}");
@@ -4514,8 +4526,35 @@ int main() {
                          "in window: the FETCH stream carries Groups 2 and 3 as sent, Subgroup and Properties "
                          "included, then a FIN");
             ok &= expect(lowest, "the FETCH stream goes at the lowest transport priority");
-            ok &= expect(error_on(transport, 9) == std::optional<std::uint64_t>(0x11),
-                         "partly evicted: FETCH from {0,0} gets INVALID_RANGE");
+            // Group 0 left the window whole, so its real last Object {0,2}
+            // ends the End of Unknown Range marker.
+            const auto [evicted_stream, evicted_bytes, evicted_fin, evicted_lowest] = fetch_stream(transport, 5);
+            static_cast<void>(evicted_lowest);
+            ok &= expect(!error_on(transport, 9) && fetch_ok_on(transport, 9, 3, 3) && evicted_stream && evicted_fin &&
+                             evicted_bytes == expected_stream(5,
+                                                              {{1, 0}, {1, 1}, {1, 2}, {2, 0}, {2, 1}, {2, 2},
+                                                               {3, 0}, {3, 1}, {3, 2}},
+                                                              std::make_pair(std::uint64_t{0}, std::uint64_t{2})) &&
+                             request_finished(transport, 9),
+                         "partly evicted: FETCH from {0,0} gets FETCH_OK, End of Unknown Range through {0,2}, "
+                         "then Groups 1 to 3");
+            // Wholly evicted: FETCH_OK, the marker alone through the last
+            // requested Location {0,1}, then a FIN; no Object.
+            const auto [marker_stream, marker_bytes, marker_fin, marker_lowest] = fetch_stream(transport, 15);
+            static_cast<void>(marker_lowest);
+            ok &= expect(!error_on(transport, 29) && fetch_ok_on(transport, 29, 0, 2) && marker_stream && marker_fin &&
+                             marker_bytes == expected_stream(15, {}, std::make_pair(std::uint64_t{0}, std::uint64_t{1})) &&
+                             request_finished(transport, 29),
+                         "wholly evicted: FETCH {0,0}..{0,2} gets FETCH_OK, one End of Unknown Range marker "
+                         "through {0,1}, and a FIN, with no Object");
+            // A start past Group 0's real end {0,2}: no marker, since nothing
+            // between the start and Group 1 exists; Group 1 follows.
+            const auto [past_stream, past_bytes, past_fin, past_lowest] = fetch_stream(transport, 17);
+            static_cast<void>(past_lowest);
+            ok &= expect(!error_on(transport, 33) && fetch_ok_on(transport, 33, 1, 0) && past_stream && past_fin &&
+                             past_bytes == expected_stream(17, {{1, 0}, {1, 1}, {1, 2}}) &&
+                             request_finished(transport, 33),
+                         "a start past Group 0's real end: FETCH_OK, no marker, then Group 1");
             ok &= expect(error_on(transport, 13) == std::optional<std::uint64_t>(0x11),
                          "beyond Largest: FETCH from {5,0} gets INVALID_RANGE");
             ok &= expect(fetch_ok_on(transport, 17, 3, 3), "an End past Largest is clamped to {3,3} in FETCH_OK");
@@ -4848,8 +4887,8 @@ int main() {
         }
         // Joining FETCH offsets on the relay's first SUBSCRIBE, with a window
         // of 2 Groups (Groups 1 to 3 kept; Joining Location {3,2}): relative 0,
-        // 2 (the oldest kept Group), 3 (before the window), and 4 (before Group
-        // 0), and absolute 2.
+        // 2 (the oldest kept Group), 3 (Group 0, evicted whole: End of Unknown
+        // Range through {0,2}), and 4 (before Group 0), and absolute 2.
         {
             Run result;
             run(result, FetchRetention{.groups = 2}, {}, 4, 4, [&](std::size_t polls) {
@@ -4873,8 +4912,16 @@ int main() {
                          "Joining FETCH relative 0 serves the current Group up to the Joining Location");
             ok &= expect(served(9, 5, {{1, 0}, {1, 1}, {1, 2}, {2, 0}, {2, 1}, {2, 2}, {3, 0}, {3, 1}, {3, 2}}),
                          "Joining FETCH relative 2 serves from the oldest kept Group");
-            ok &= expect(error_on(result.transport, 13) == std::optional<std::uint64_t>(0x11),
-                         "Joining FETCH relative 3 starts before the window: INVALID_RANGE");
+            const auto [evicted_data, evicted_bytes, evicted_fin, evicted_lowest] = fetch_stream(result.transport, 7);
+            static_cast<void>(evicted_lowest);
+            ok &= expect(!error_on(result.transport, 13) && fetch_ok_on(result.transport, 13, 3, 3) && evicted_data &&
+                             evicted_fin &&
+                             evicted_bytes == expected_stream(7,
+                                                              {{1, 0}, {1, 1}, {1, 2}, {2, 0}, {2, 1}, {2, 2},
+                                                               {3, 0}, {3, 1}, {3, 2}},
+                                                              std::make_pair(std::uint64_t{0}, std::uint64_t{2})),
+                         "Joining FETCH relative 3 starts in evicted Group 0: End of Unknown Range through {0,2}, "
+                         "then Groups 1 to 3");
             ok &= expect(error_on(result.transport, 17) == std::optional<std::uint64_t>(0x11),
                          "Joining FETCH relative 4 starts before Group 0: INVALID_RANGE");
             ok &= expect(served(21, 11, {{2, 0}, {2, 1}, {2, 2}, {3, 0}, {3, 1}, {3, 2}}),

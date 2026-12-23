@@ -13112,6 +13112,18 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
                                     static_cast<std::size_t>(range.end.object_id)),
             false);
         if (!status.ok) return status;
+        // Draft 18 section 11.4.4: an evicted start opens the response with an
+        // End of Unknown Range marker, the first item, so its IDs are
+        // absolute; the first Object then takes the marker's Location as its
+        // prior.
+        std::vector<std::uint8_t> pending = encode_fetch_header(draft_version, fetch.request_id);
+        std::optional<FetchObjectPrior> prior;
+        if (range.unknown_through) {
+            const std::vector<std::uint8_t> marker = encode_fetch_end_of_range(
+                draft_version, range.unknown_through->group_id, range.unknown_through->object_id, true);
+            pending.insert(pending.end(), marker.begin(), marker.end());
+            prior = FetchObjectPrior{range.unknown_through->group_id, range.unknown_through->object_id, false};
+        }
         media_fetches.push_back(MediaFetchWriter{
             .track = std::move(track),
             .request_stream_id = request_stream_id,
@@ -13119,8 +13131,8 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
             .objects = std::move(range.objects),
             .next = 0,
             .descending = descending,
-            .prior = std::nullopt,
-            .pending = encode_fetch_header(draft_version, fetch.request_id),
+            .prior = prior,
+            .pending = std::move(pending),
         });
         return TransportStatus::success();
     };
@@ -13141,7 +13153,8 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
             bool failed = false;
             if (writer->objects.empty()) {
                 // No Object in the range (draft 18 section 10.12.3): the
-                // FETCH_HEADER alone, then a FIN.
+                // FETCH_HEADER, and the End of Unknown Range marker when the
+                // range was evicted, then a FIN.
                 ObjectWriteOptions options;
                 options.transport_priority = kFetchTransportPriority;
                 const ObjectWriteResult result =

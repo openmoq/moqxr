@@ -3366,6 +3366,42 @@ bool test_fetch_object_subgroup_and_properties() {
     return ok;
 }
 
+// An End of Range marker on a fetch stream (draft 18 section 11.4.4):
+// Serialization Flags 0x10C or 0x8C as a two-byte vi64, then the absolute
+// Group ID and Object ID, with no payload. The next Object takes the marker's
+// Location as its prior: Group ID Delta 0 for the Group after it.
+bool test_fetch_end_of_range_marker() {
+    using openmoq::publisher::DraftVersion;
+    using openmoq::publisher::transport::encode_fetch_end_of_range;
+    using openmoq::publisher::transport::FetchObjectPrior;
+    constexpr std::uint64_t kLast = std::numeric_limits<std::uint64_t>::max();
+    bool ok = true;
+    ok &= expect(encode_fetch_end_of_range(DraftVersion::kDraft18, 7, 2, true) ==
+                     std::vector<std::uint8_t>{0x81, 0x0c, 7, 2},
+                 "expected End of Unknown Range {7,2} as 0x81 0x0c, 7, 2");
+    ok &= expect(encode_fetch_end_of_range(DraftVersion::kDraft18, 7, 2, false) ==
+                     std::vector<std::uint8_t>{0x80, 0x8c, 7, 2},
+                 "expected End of Non-Existent Range {7,2} as 0x80 0x8c, 7, 2");
+    ok &= expect(encode_fetch_end_of_range(DraftVersion::kDraft18, 7, kLast, true) ==
+                     std::vector<std::uint8_t>{0x81, 0x0c, 7, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+                 "expected an Object ID of 2^64 - 1 as the nine-byte vi64");
+    bool threw = false;
+    try {
+        static_cast<void>(encode_fetch_end_of_range(DraftVersion::kDraft16, 7, 2, true));
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    ok &= expect(threw, "expected no End of Range marker before draft 17");
+    const std::vector<std::uint8_t> payload{'X'};
+    for (const std::uint64_t end : {std::uint64_t{2}, kLast}) {
+        ok &= expect(openmoq::publisher::transport::encode_fetch_object(
+                         DraftVersion::kDraft18, 8, 0, 128, payload, FetchObjectPrior{.group_id = 7, .object_id = end}) ==
+                         std::vector<std::uint8_t>{0x1c, 0, 0, 128, 1, 'X'},
+                     "expected the first Object after a marker on Group 7 to carry Group ID Delta 0 and Object ID 0");
+    }
+    return ok;
+}
+
 // A paused PUBLISH carries FORWARD 0 (0x10) up to draft 22 and PAUSED 1 (0x11)
 // on draft 23; a forwarding PUBLISH carries neither.
 bool test_paused_publish_parameter() {
@@ -3395,6 +3431,7 @@ int main() {
     bool ok = true;
     ok &= test_publisher_datagrams();
     ok &= test_fetch_object_subgroup_and_properties();
+    ok &= test_fetch_end_of_range_marker();
     ok &= test_largest_object_parameter_is_a_bare_location();
     ok &= test_default_publisher_priority_track_property();
     ok &= test_decoder_config_track_property();

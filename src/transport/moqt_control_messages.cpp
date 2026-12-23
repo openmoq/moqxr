@@ -868,6 +868,22 @@ std::vector<std::uint8_t> encode_fetch_object(DraftVersion draft,
     return bytes;
 }
 
+std::vector<std::uint8_t> encode_fetch_end_of_range(DraftVersion draft,
+                                                    std::uint64_t group_id,
+                                                    std::uint64_t object_id,
+                                                    bool unknown) {
+    if (!uses_moq_vi64(draft)) {
+        throw std::invalid_argument("a FETCH End of Range marker needs draft 17 or later");
+    }
+    constexpr std::uint64_t kEndOfUnknownRange = 0x10C;
+    constexpr std::uint64_t kEndOfNonExistentRange = 0x8C;
+    std::vector<std::uint8_t> bytes;
+    append_moqint(bytes, draft, unknown ? kEndOfUnknownRange : kEndOfNonExistentRange);
+    append_moqint(bytes, draft, group_id);
+    append_moqint(bytes, draft, object_id);
+    return bytes;
+}
+
 std::vector<std::uint8_t> encode_varint(std::uint64_t value) {
     std::vector<std::uint8_t> bytes;
     if (!append_varint(bytes, value)) {

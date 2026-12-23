@@ -74,6 +74,10 @@ public:
     // The first Object of the oldest kept Group, and the last Object kept.
     std::optional<RetainedLocation> oldest(const std::string& track) const;
     std::optional<RetainedLocation> largest(const std::string& track) const;
+    // The last Object of the newest Group that left the window whole and
+    // complete (the track had moved on to a later Group), when no hole was
+    // seen since: that Object is the real end of its Group.
+    std::optional<RetainedLocation> last_evicted(const std::string& track) const;
     // The kept Objects from `start` up to, but not including, `end`, in
     // ascending order. An `end` Object ID of 0 includes the whole end Group
     // (draft 18 section 10.12).
@@ -97,6 +101,8 @@ private:
         // A Group that lost an Object to the byte bound: the rest of it is
         // not kept either.
         std::optional<std::uint64_t> incomplete_group;
+        // See last_evicted(); cleared whenever a hole is seen.
+        std::optional<RetainedLocation> last_evicted;
         std::uint64_t current_group = 0;
         bool has_current = false;
     };
@@ -116,8 +122,13 @@ private:
 };
 
 // The Objects that answer a media FETCH, in the order to send them (possibly
-// none), and the End Location for FETCH_OK.
+// none), and the End Location for FETCH_OK. `unknown_through`, when set, is
+// the last Location of the requested range that the window no longer holds:
+// the response opens with an End of Unknown Range marker up to it, inclusive
+// (draft 18 section 11.4.4), so that the subscriber does not take the evicted
+// Objects for non-existent ones.
 struct MediaFetchRange {
+    std::optional<RetainedLocation> unknown_through;
     std::vector<RetainedLocation> objects;
     RetainedLocation end;
 };
@@ -131,7 +142,10 @@ struct MediaFetchRefusal {
 // Resolves a FETCH of `track` from `start` to `end` (exclusive, except that
 // an End Object of 0 covers the whole End Group; draft 18 section 10.12).
 // INVALID_RANGE when nothing is kept, when the range is empty or inverted,
-// or when it starts past the largest kept Object or before the oldest one.
+// or when it starts past the largest kept Object. An ascending FETCH that
+// starts before the oldest kept Object is answered with an End of Unknown
+// Range marker over the evicted part, then the kept Objects; a descending one
+// is refused with INVALID_RANGE, since the marker would not come first.
 // The End is the requested one, unless it extends past the largest kept
 // Object, where it is clamped to that Object plus 1 (section 10.12.3).
 std::variant<MediaFetchRange, MediaFetchRefusal> resolve_media_fetch(const FetchRetentionWindow& window,

@@ -283,8 +283,41 @@ int main() {
         const auto* none = std::get_if<MediaFetchRange>(&gap);
         ok &= expect(none != nullptr && none->objects.empty() && none->end == RetainedLocation{3, 9},
                      "a range in the window without an Object is answered, with no Object and its own End");
-        ok &= expect(refused({1, 2}, {3, 0}, "fetch start is outside the retention window"),
-                     "partly evicted: a start before the oldest kept Object is INVALID_RANGE");
+        // Draft 18 section 11.4.4: an evicted start gets an End of Unknown
+        // Range marker, never a silent omission. Group 1 left whole and
+        // complete, so its real last Object {1,2} ends the marker.
+        ok &= expect(same(window.last_evicted("video"), 1, 2), "the last Group evicted whole ends at {1,2}");
+        const auto partly = range({1, 2}, {3, 0});
+        const auto* partial = std::get_if<MediaFetchRange>(&partly);
+        ok &= expect(partial != nullptr && partial->unknown_through == RetainedLocation{1, 2} &&
+                         partial->objects.size() == 6 && partial->objects.front() == RetainedLocation{2, 0} &&
+                         partial->end == RetainedLocation{3, 0},
+                     "partly evicted: unknown through {1,2}, then Groups 2 and 3, with the requested End");
+        const auto wholly = range({0, 1}, {1, 0});
+        const auto* evicted = std::get_if<MediaFetchRange>(&wholly);
+        ok &= expect(evicted != nullptr && evicted->unknown_through == RetainedLocation{1, 2} &&
+                         evicted->objects.empty() && evicted->end == RetainedLocation{1, 0},
+                     "wholly evicted, to the end of Group 1: the marker alone, through {1,2}");
+        const auto early = range({0, 0}, {1, 1});
+        const auto* early_range = std::get_if<MediaFetchRange>(&early);
+        ok &= expect(early_range != nullptr && early_range->unknown_through == RetainedLocation{1, 0} &&
+                         early_range->objects.empty() && early_range->end == RetainedLocation{1, 1},
+                     "wholly evicted, ending inside Group 1: the marker ends at the last requested Location");
+        const auto past_end = range({1, 3}, {3, 0});
+        const auto* past_end_range = std::get_if<MediaFetchRange>(&past_end);
+        ok &= expect(past_end_range != nullptr && !past_end_range->unknown_through &&
+                         past_end_range->objects.size() == 6 && past_end_range->objects.front() == RetainedLocation{2, 0} &&
+                         past_end_range->end == RetainedLocation{3, 0},
+                     "a start past Group 1's real end {1,2}: no marker, Objects from {2,0}");
+        const auto in_window_range = range({2, 0}, {3, 0});
+        const auto* kept_only = std::get_if<MediaFetchRange>(&in_window_range);
+        ok &= expect(kept_only != nullptr && !kept_only->unknown_through,
+                     "a start at the oldest kept Object gets no marker");
+        const auto descending_evicted = range({1, 0}, {3, 0}, true);
+        const auto* descending_refusal = std::get_if<MediaFetchRefusal>(&descending_evicted);
+        ok &= expect(descending_refusal != nullptr && descending_refusal->code == 0x11 &&
+                         descending_refusal->reason == "fetch start is outside the retention window",
+                     "descending, evicted start: INVALID_RANGE, since the marker could not come first");
         const auto beyond = range({4, 1}, {9, 0});
         const auto* clamped = std::get_if<MediaFetchRange>(&beyond);
         ok &= expect(clamped != nullptr && clamped->objects.size() == 2 && clamped->end == RetainedLocation{4, 3},
@@ -299,6 +332,35 @@ int main() {
                          backwards->objects[1] == RetainedLocation{4, 1} &&
                          backwards->objects.back() == RetainedLocation{2, 2} && backwards->end == RetainedLocation{4, 3},
                      "descending: Groups go newest first, Objects ascending within each");
+        // The marker's end is the largest Object ID when the Group before
+        // the oldest kept one did not leave whole: here a loss dropped it.
+        FetchRetentionWindow lossy(FetchRetention{.groups = 2});
+        for (std::uint64_t group = 0; group < 3; ++group) {
+            for (std::uint64_t id = 0; id < 3; ++id) lossy.retain("video", object(group, id, 10), t0);
+        }
+        lossy.lost_before("video", 2, 1);
+        for (std::uint64_t group = 3; group < 5; ++group) {
+            for (std::uint64_t id = 0; id < 3; ++id) lossy.retain("video", object(group, id, 10), t0);
+        }
+        ok &= expect(!lossy.last_evicted("video") && same(lossy.oldest("video"), 3, 0),
+                     "a loss clears the last evicted Group");
+        const auto after_loss = resolve_media_fetch(lossy, "video", {2, 0}, {4, 0}, false);
+        const auto* unknown_end = std::get_if<MediaFetchRange>(&after_loss);
+        ok &= expect(unknown_end != nullptr &&
+                         unknown_end->unknown_through ==
+                             RetainedLocation{2, std::numeric_limits<std::uint64_t>::max()} &&
+                         unknown_end->objects.size() == 6 && unknown_end->end == RetainedLocation{4, 3},
+                     "unknown end of Group 2: the marker runs to Object 2^64 - 1, then Groups 3 and 4");
+        // A late Object of an evicted Group shows that the Group was longer
+        // than kept.
+        FetchRetentionWindow late(FetchRetention{.groups = 1});
+        for (std::uint64_t group = 0; group < 3; ++group) {
+            for (std::uint64_t id = 0; id < 3; ++id) late.retain("video", object(group, id, 10), t0);
+        }
+        ok &= expect(same(late.last_evicted("video"), 0, 2), "Group 0 left whole, ending at {0,2}");
+        late.retain("video", object(0, 3, 10), t0);
+        ok &= expect(!late.last_evicted("video"), "a late Object of Group 0 clears the last evicted Group");
+
         FetchRetentionWindow empty(FetchRetention{.groups = 2});
         const auto nothing = resolve_media_fetch(empty, "video", {0, 0}, {1, 0}, false);
         ok &= expect(std::holds_alternative<MediaFetchRefusal>(nothing), "nothing kept: INVALID_RANGE");
