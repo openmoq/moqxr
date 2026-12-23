@@ -15,6 +15,7 @@
 
 #include "openmoq/publisher/cmsf_packager.h"
 #include "openmoq/publisher/cat4moq.h"
+#include "openmoq/publisher/fetch_retention.h"
 #include "openmoq/publisher/live_object.h"
 #include "openmoq/publisher/publisher_priority.h"
 #include "openmoq/publisher/media_packaging.h"
@@ -136,6 +137,12 @@ struct PublisherConfig {
     // Unset, the default, sends no DEFAULT_PUBLISHER_PRIORITY and leaves every
     // track at 128. Requires draft 18 or later; the libmoq backend refuses it.
     std::optional<PublisherPriorities> publisher_priorities;
+    // Recent media Objects kept to answer FETCH (see fetch_retention.h). Off
+    // by default. Applies to publish_live_objects() on draft 18 only: the
+    // constructor and set_config() throw std::runtime_error for another draft
+    // or an unusable window, and publish(), publish_live(), and the libmoq
+    // backend refuse it.
+    FetchRetention fetch_retention;
     // Bounds the wait for the first subscriber, and each read of a request
     // message on a request stream.
     std::chrono::seconds subscriber_timeout = std::chrono::seconds(30);

@@ -8,6 +8,7 @@
 
 #include "openmoq/publisher/cat4moq.h"
 #include "openmoq/publisher/drm_config.h"
+#include "openmoq/publisher/fetch_retention.h"
 #include "openmoq/publisher/media_packaging.h"
 #include "openmoq/publisher/locmaf_version.h"
 #include "openmoq/publisher/msf_version.h"
@@ -115,6 +116,9 @@ struct CliOptions {
     // --publisher-priority audio=N,video=N,catalog=N,other=N; see
     // PublisherConfig::publisher_priorities.
     std::optional<PublisherPriorities> publisher_priorities;
+    // --fetch-retention-groups <N>; see
+    // PublisherConfig::fetch_retention. DASH ingest only.
+    FetchRetention fetch_retention;
     // Parsed eagerly by parse_cli_options so a malformed --drm-config file is
     // reported before publishing begins, rather than publishing with partial
     // DRM configuration.

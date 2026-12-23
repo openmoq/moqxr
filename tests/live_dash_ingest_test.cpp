@@ -1,6 +1,7 @@
 #include "openmoq/publisher/live_dash_ingest.h"
 #include "openmoq/publisher/mp4_box.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -498,6 +499,33 @@ int main() {
         session.ingest("/ingest/recovery", make_dash_media_fragment(1, 2048, sample));
         const auto recovered = session.try_next_object();
         ok &= expect(recovered && recovered->group_id == 1 && recovered->object_id == 0, "LOC resumes only at new independent group");
+        ok &= expect(recovered && recovered->follows_loss, "LOC eviction marks the track's next Object as following a loss");
+    }
+
+    // A full queue drops its oldest Object in the other packagings: the
+    // track's next Object says that one was lost, and nothing else does.
+    for (const std::size_t depth : {std::size_t{2}, std::size_t{8}}) {
+        LiveDashIngestSession session(depth);
+        session.ingest("/ingest/video", make_init_segment(1));
+        ok &= expect(session.wait_for_tracks(std::chrono::milliseconds(1), std::chrono::milliseconds(1)),
+                     "expected track before the queue loss test");
+        const auto source = session.source();
+        for (std::uint64_t i = 0; i < 4; ++i) {
+            session.ingest("/ingest/video", make_dash_media_fragment(1, i * 512, {0x11, 0x22, 0x33}));
+        }
+        std::vector<LiveObject> media;
+        while (auto object = session.try_next_object()) {
+            if (object->track_name != "catalog") media.push_back(std::move(*object));
+        }
+        const auto flagged = std::count_if(media.begin(), media.end(), [](const LiveObject& object) {
+            return object.follows_loss;
+        });
+        if (depth == 2) {
+            ok &= expect(media.size() < 4 && !media.empty() && media.front().follows_loss && flagged == 1,
+                         "a full queue marks the track's next Object as following a loss");
+        } else {
+            ok &= expect(media.size() == 4 && flagged == 0, "a queue with room marks no Object");
+        }
     }
 
     {

@@ -831,26 +831,38 @@ std::vector<std::uint8_t> encode_fetch_object(DraftVersion draft,
                                               std::uint64_t object_id,
                                               std::uint8_t publisher_priority,
                                               std::span<const std::uint8_t> payload,
-                                              std::optional<FetchObjectPrior> prior) {
-    // Serialization Flags: Subgroup ID zero (0x00), Object ID Delta (0x04),
-    // Group ID Delta (0x08) and Priority (0x10) present, no Properties.
+                                              std::optional<FetchObjectPrior> prior,
+                                              std::uint64_t subgroup_id,
+                                              std::span<const ObjectProperty> properties) {
+    // Serialization Flags: Subgroup ID zero (0x00) or present (0x03), Object
+    // ID Delta (0x04), Group ID Delta (0x08) and Priority (0x10) present, and
+    // Properties (0x20) when there are any.
+    constexpr std::uint64_t kSubgroupIdPresent = 0x03;
     constexpr std::uint64_t kObjectIdDelta = 0x04;
     constexpr std::uint64_t kGroupIdDelta = 0x08;
     constexpr std::uint64_t kPriority = 0x10;
+    constexpr std::uint64_t kProperties = 0x20;
     const bool new_group = !prior || prior->group_id != group_id;
     std::vector<std::uint8_t> bytes;
-    append_moqint(bytes, draft, kObjectIdDelta | kPriority | (new_group ? kGroupIdDelta : 0));
+    append_moqint(bytes, draft,
+                  kObjectIdDelta | kPriority | (new_group ? kGroupIdDelta : 0) |
+                      (subgroup_id != 0 ? kSubgroupIdPresent : 0) | (properties.empty() ? 0 : kProperties));
+    // Fields in order: Group ID Delta, Subgroup ID, Object ID Delta. The first
+    // Object, and the first of a Group, carry the absolute Object ID.
     if (!prior) {
         append_moqint(bytes, draft, group_id);
-        append_moqint(bytes, draft, object_id);
     } else if (new_group) {
         append_moqint(bytes, draft,
                       (prior->descending ? prior->group_id - group_id : group_id - prior->group_id) - 1);
-        append_moqint(bytes, draft, object_id);
-    } else {
-        append_moqint(bytes, draft, object_id - prior->object_id);
     }
+    if (subgroup_id != 0) append_moqint(bytes, draft, subgroup_id);
+    append_moqint(bytes, draft, new_group ? object_id : object_id - prior->object_id);
     bytes.push_back(publisher_priority);
+    if (!properties.empty()) {
+        const auto property_bytes = serialize_object_properties(properties);
+        append_moqint(bytes, draft, property_bytes.size());
+        bytes.insert(bytes.end(), property_bytes.begin(), property_bytes.end());
+    }
     append_moqint(bytes, draft, payload.size());
     bytes.insert(bytes.end(), payload.begin(), payload.end());
     return bytes;

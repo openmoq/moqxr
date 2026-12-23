@@ -275,8 +275,9 @@ struct FetchObjectPrior {
     std::uint64_t object_id = 0;
     bool descending = false;
 };
-// Fetch stream Object (draft 18 section 11.4.4, draft 22 section 11.4.1) in
-// Subgroup 0 with its Publisher Priority and no Properties. Without a prior
+// Fetch stream Object (draft 18 section 11.4.4, draft 22 section 11.4.1) with
+// its Publisher Priority, in `subgroup_id` (written only when not 0) and with
+// `properties` (written only when there are any). Without a prior
 // Object it carries its absolute Group ID and Object ID, as the first Object on
 // a fetch stream must. After one, `prior` must precede it in the Group Order
 // (or in Object ID order within a Group): another Group is written as a Group
@@ -286,7 +287,9 @@ std::vector<std::uint8_t> encode_fetch_object(DraftVersion draft,
                                               std::uint64_t object_id,
                                               std::uint8_t publisher_priority,
                                               std::span<const std::uint8_t> payload,
-                                              std::optional<FetchObjectPrior> prior = std::nullopt);
+                                              std::optional<FetchObjectPrior> prior = std::nullopt,
+                                              std::uint64_t subgroup_id = 0,
+                                              std::span<const ObjectProperty> properties = {});
 bool decode_vi64(std::span<const std::uint8_t> bytes, std::size_t& offset, std::uint64_t& value);
 bool decode_varint(std::span<const std::uint8_t> bytes, std::size_t& offset, std::uint64_t& value);
 // Validates datagram framing before a publisher discards unknown-alias objects.
