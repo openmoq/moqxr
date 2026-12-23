@@ -122,6 +122,13 @@ struct ObjectWriteOptions {
 
 enum class ObjectWriteDisposition { kAccepted, kWouldBlock, kFailed };
 
+// The media bytes that try_write_object has admitted and not yet sent, and
+// the bound on them past which it answers kWouldBlock.
+struct MediaQueueState {
+    std::size_t queued_bytes = 0;
+    std::size_t capacity = 0;
+};
+
 struct ObjectWriteResult {
     ObjectWriteDisposition disposition = ObjectWriteDisposition::kFailed;
     std::string message;
@@ -187,6 +194,10 @@ public:
     // The latest reading of the connection's path, or nothing when the
     // transport does not measure it or has no connection yet.
     virtual std::optional<PathQuality> path_quality() const { return std::nullopt; }
+    // How full the try_write_object queue is, or nothing when the transport
+    // does not say. A session uses it to keep lower-priority media, such as a
+    // FETCH response, from filling the queue that live Objects need.
+    virtual std::optional<MediaQueueState> media_queue_state() const { return std::nullopt; }
     // Reports a delivery timeout negotiated on a subscription (MoQT
     // DELIVERY_TIMEOUT / OBJECT_DELIVERY_TIMEOUT / SUBGROUP_DELIVERY_TIMEOUT).
     // Transports use the largest value reported as the bound on how long

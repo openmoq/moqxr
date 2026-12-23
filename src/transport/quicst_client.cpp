@@ -1049,6 +1049,11 @@ void QuicstClient::note_delivery_timeout(std::chrono::milliseconds timeout) {
     impl_->close_drain.note_delivery_timeout(timeout);
 }
 
+std::optional<MediaQueueState> QuicstClient::media_queue_state() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return MediaQueueState{impl_->pending_media.queued_bytes(), kMediaAdmissionCapacity};
+}
+
 bool QuicstClient::media_stream_expired(std::uint64_t stream_id) const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->timed_out_streams.contains(stream_id);

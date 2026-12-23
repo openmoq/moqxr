@@ -96,6 +96,9 @@ struct LiveObject {
     // it. A media timeline entry (MSF-02 section 7.1.1) uses it in place of
     // media_time_us, which is the object's start time.
     std::optional<std::uint64_t> earliest_presentation_time_us{};
+    // Set when the source lost an Object of this track since the track's
+    // previous Object, so that FETCH never serves that Object's Group as complete.
+    bool follows_loss = false;
 };
 
 struct LiveObjectSource {
