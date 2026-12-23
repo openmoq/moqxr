@@ -1518,6 +1518,18 @@ std::optional<PathQuality> PicoquicClient::path_quality() const {
 #endif
 }
 
+std::optional<MediaQueueState> PicoquicClient::media_queue_state() const {
+#ifndef OPENMOQ_HAS_PICOQUIC
+    return std::nullopt;
+#else
+    if (impl_ == nullptr) {
+        return std::nullopt;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return MediaQueueState{impl_->pending_media.queued_bytes(), impl_->media_capacity};
+#endif
+}
+
 void PicoquicClient::note_delivery_timeout(std::chrono::milliseconds timeout) {
 #ifdef OPENMOQ_HAS_PICOQUIC
     if (impl_ != nullptr) {

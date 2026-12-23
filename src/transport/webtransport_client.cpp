@@ -1746,6 +1746,16 @@ std::string WebTransportClient::connection_id() const {
     return {};
 }
 
+std::optional<MediaQueueState> WebTransportClient::media_queue_state() const {
+#ifdef OPENMOQ_HAS_PICOQUIC
+    if (impl_ != nullptr) {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        return MediaQueueState{impl_->pending_media.queued_bytes(), impl_->media_capacity};
+    }
+#endif
+    return std::nullopt;
+}
+
 void WebTransportClient::note_delivery_timeout(std::chrono::milliseconds timeout) {
 #ifdef OPENMOQ_HAS_PICOQUIC
     if (impl_ != nullptr) {
