@@ -62,6 +62,7 @@ Altri campi di `PublisherConfig`, tutti disattivati o vuoti per impostazione pre
 - `moq_impl_id`: invia l'opzione di Setup `MOQT_IMPLEMENTATION` (`openmoq-publisher/<version>`) (CLI: `--moq-impl-id`).
 - `vod`: marca il catalog come VOD anziché live (CLI: `--vod`). VOD non viene mai dedotto dall'input.
 - `catalog_republish_interval`: ripubblica il catalog con questa cadenza affinché non esca dalla cache di un relay; zero la disabilita (CLI: `--catalog-republish-interval`).
+- `fetch_retention`: conserva gli oggetti multimediali recenti per rispondere a FETCH, come numero di group completi (`groups`), con `max_bytes` (64 MiB per impostazione predefinita) come limite per tutte le track multimediali della sessione. Disattivato per impostazione predefinita. Si applica solo a `publish_live_objects()` su draft 18; gli altri percorsi di pubblicazione e il backend libmoq lo rifiutano (CLI: `--fetch-retention-groups`).
 - `drm_systems`: un elenco di voci `DrmSystemConfig` che forniscono i campi di deployment (`la_url`, `cert_url`, `robustness`) per i sistemi DRM presenti nei media (CLI: `--drm-config`).
 - `video_alt_group`: assegna questo `altGroup` a ogni track video dell'input stdin live (CLI: `--video-alt-group`).
 - `libmoq_backend`: stack QUIC per la route di pubblicazione libmoq (`kAuto`, `kPicoquic`, `kMvfst`, `kMsquic`) (CLI: `--libmoq-backend`).

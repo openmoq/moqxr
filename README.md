@@ -320,7 +320,7 @@ By default every track has the MOQT default Publisher Priority, 128, and moqxr s
 ```
 
 - The kinds are `audio`, `video`, `catalog`, and `other` (tracks that are none of these, such as timeline or event tracks). A kind not named stays 128.
-- Each track's value goes out as the `DEFAULT_PUBLISHER_PRIORITY` Track Property (0x0E) in its `PUBLISH` and `SUBSCRIBE_OK`, and its subgroups inherit it, so the subgroup headers keep their default-priority form. Catalog FETCH objects carry the catalog's value.
+- Each track's value goes out as the `DEFAULT_PUBLISHER_PRIORITY` Track Property (0x0E) in its `PUBLISH` and `SUBSCRIBE_OK`, and its subgroups inherit it, so the subgroup headers keep their default-priority form. FETCH objects carry their track's value: the catalog's, and a media track's when `--fetch-retention-groups` is on.
 - A track's priority is fixed for the session, so it never changes within a subgroup.
 - The publisher also schedules its own streams with these values. That scheduling maps subscriber and publisher priority onto one byte of QUIC stream priority, where the publisher priority moves a stream by at most one step, so on the publisher's own connection the effect is small.
 - Requires `--draft 18` or later and `--endpoint`. The libmoq backend refuses it. With `publish_live_objects`, a track's kind comes from `LiveTrack::media_type`; a track without one counts as `other`.

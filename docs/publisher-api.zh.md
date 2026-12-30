@@ -63,6 +63,7 @@ MSFTS 示例保留了 `kDraft14` 和 `kDraft17`。
 - `moq_impl_id`：发送 `MOQT_IMPLEMENTATION` Setup Option（`openmoq-publisher/<version>`）（CLI：`--moq-impl-id`）。
 - `vod`：将 catalog 标记为 VOD 而非直播（CLI：`--vod`）。VOD 绝不会从输入中推断。
 - `catalog_republish_interval`：按此间隔重新发布 catalog，使其不会从 relay 缓存中过期；为零则禁用（CLI：`--catalog-republish-interval`）。
+- `fetch_retention`：保留最近的媒体对象以响应 FETCH，以完整 group 的数量（`groups`）设置，`max_bytes`（默认 64 MiB）为会话中所有媒体 track 的总上限。默认关闭。仅适用于 draft 18 的 `publish_live_objects()`；其他发布路径和 libmoq 后端会拒绝它（CLI：`--fetch-retention-groups`）。
 - `drm_systems`：`DrmSystemConfig` 条目列表，为媒体中发现的 DRM 系统提供部署字段（`la_url`、`cert_url`、`robustness`）（CLI：`--drm-config`）。
 - `video_alt_group`：为直播 stdin 输入的每个视频 track 设置此 `altGroup`（CLI：`--video-alt-group`）。
 - `libmoq_backend`：libmoq 发布路径使用的 QUIC 栈（`kAuto`、`kPicoquic`、`kMvfst`、`kMsquic`）（CLI：`--libmoq-backend`）。

@@ -68,6 +68,11 @@ Outros campos de `PublisherConfig`, todos desativados ou vazios por padrão:
   inferido a partir da entrada.
 - `catalog_republish_interval`: republica o catálogo com essa frequência para que ele não
   saia do cache de um relay; zero desativa (CLI: `--catalog-republish-interval`).
+- `fetch_retention`: mantém objetos de mídia recentes para responder a FETCH, como número de
+  groups completos (`groups`), com `max_bytes` (64 MiB por padrão) como limite para todas as
+  tracks de mídia da sessão. Desativado por padrão. Aplica-se somente a
+  `publish_live_objects()` no draft 18; os outros caminhos de publicação e o backend libmoq
+  o recusam (CLI: `--fetch-retention-groups`).
 - `drm_systems`: uma lista de entradas `DrmSystemConfig` que fornecem campos de
   implantação (`la_url`, `cert_url`, `robustness`) para os sistemas DRM encontrados na mídia
   (CLI: `--drm-config`).

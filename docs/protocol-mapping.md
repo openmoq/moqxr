@@ -22,7 +22,7 @@ This document records the draft-14 and draft-16 mappings and the LOC mapping. Th
 - The subscriber ends a subscription with `UNSUBSCRIBE` (draft 16) or with `STOP_SENDING` or `RESET_STREAM` on the `SUBSCRIBE` request stream (draft 18). The publisher drops the subscription state and resets the track's open subgroup streams with `CANCELLED` once no subscription forwards the track (section 5.1.1 of both drafts).
 - `Next Group Start` and `Largest Object` are resolved once, at `SUBSCRIBE`, against the largest Location read from the source: `{Largest.Group + 1, 0}` and `{Largest.Group, Largest.Object + 1}` (section 5.1.2). `SUBSCRIBE_OK` reports that Location in `LARGEST_OBJECT`.
 - A `REQUEST_UPDATE` that sets `Next Group Start` or `Largest Object` is not resolved again: the subscription falls back to `{0, 0}`, the earlier behaviour. A `REQUEST_UPDATE` that turns `FORWARD` from 0 to 1 resumes at the next Object read, possibly inside a Group. The filter is fixed at `SUBSCRIBE`, so both behaviours stay within the drafts.
-- The catalog `SUBSCRIBE_OK` reports no `LARGEST_OBJECT`. Each new catalog subscription therefore starts at `{0, 0}`, and the publisher sends the latest catalog Group again, at its own Locations. MSF -01 section 5 asks late catalog subscribers for a Joining `FETCH` (offset 0), which `publish_live_objects` does not support yet.
+- The catalog `SUBSCRIBE_OK` reports no `LARGEST_OBJECT`. Each new catalog subscription therefore starts at `{0, 0}`, and the publisher sends the latest catalog Group again, at its own Locations. MSF -01 section 5 asks late catalog subscribers for a Joining `FETCH` (offset 0), which `publish_live_objects` serves on draft 18 from the retained catalog; draft 16 answers `FETCH` with `NOT_SUPPORTED`.
 - The resend carries the whole Group from Object 0, never a delta alone: MSF -01 section 5 makes Object 0 the independent catalog and later Objects its deltas. On draft 22, a delta read after its Group's stream was reset goes out with the Group again on a fresh stream rather than being skipped. The repeated Objects are identical. A relay SHOULD deduplicate Objects (draft 16 section 8.3), and draft 22 section 6.3.1 notes that a subscriber or relay can discard duplicates by Group ID and Object ID.
 
 ## CMAF packaging assumptions
@@ -156,7 +156,8 @@ input. The libmoq/moq5 publishing backend rejects it. See
   publish), so section 12.2 makes it a Track property: on drafts 18 and later
   each LOC track's PUBLISH and SUBSCRIBE_OK carry it as Track Property `0x0D`
   or `0x0F`, after any `DEFAULT_PUBLISHER_PRIORITY` (`0x0E`) in ascending type
-  order. FETCH serves only the catalog track, so no FETCH_OK carries it. LOC
+  order. FETCH_OK carries no Track Properties, for the catalog or for
+  media served from the fetch retention window. LOC
   objects still repeat the configuration as an Object property, which section
   12.2 allows, so a subscriber that reads it there keeps working. The `data`
   spelling is this project's reading of "hex notation". A codec with no

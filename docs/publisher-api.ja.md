@@ -62,6 +62,7 @@ openmoq::publisher::Publisher publisher(config);
 - `moq_impl_id`: `MOQT_IMPLEMENTATION` Setup Option (`openmoq-publisher/<version>`) を送信します (CLI: `--moq-impl-id`)。
 - `vod`: catalog を live ではなく VOD としてマークします (CLI: `--vod`)。VOD が入力から推定されることはありません。
 - `catalog_republish_interval`: catalog が relay のキャッシュから消えないよう、この間隔で catalog を再公開します。0 の場合は無効です (CLI: `--catalog-republish-interval`)。
+- `fetch_retention`: FETCH に応答するため、最近のメディアオブジェクトを完了した group の数 (`groups`) で指定して保持します。`max_bytes` (デフォルト 64 MiB) はセッションの全メディア track の合計上限です。デフォルトでは無効です。draft 18 の `publish_live_objects()` にのみ適用され、他の公開経路と libmoq backend では拒否されます (CLI: `--fetch-retention-groups`)。
 - `drm_systems`: メディア内で見つかった DRM システム向けに、デプロイ固有のフィールド (`la_url`, `cert_url`, `robustness`) を提供する `DrmSystemConfig` エントリのリストです (CLI: `--drm-config`)。
 - `video_alt_group`: live stdin 入力のすべての映像 track にこの `altGroup` を付与します (CLI: `--video-alt-group`)。
 - `libmoq_backend`: libmoq 公開ルートの QUIC スタック (`kAuto`, `kPicoquic`, `kMvfst`, `kMsquic`) です (CLI: `--libmoq-backend`)。

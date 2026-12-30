@@ -458,6 +458,13 @@ the payload bytes to send. `object_id == 0` starts a group (and is treated as a
 sync point); `final_in_subgroup && subgroup_contains_group_largest` closes the
 group.
 
+With `fetch_retention` on, a source that had to drop an Object sets
+`follows_loss` on the track's next one. The Groups that may lack the lost Object
+and the older ones then leave the window, so FETCH never presents a Group with a
+hole as complete. The LL-DASH ingest sets it itself. When a source ends a track
+(`ends_track`), new FETCHes for it are declined, a FETCH already in progress is
+completed, and then the track's retained Objects are freed.
+
 ### Already encoded LOCMAF objects
 
 `publish_live_objects()` forwards caller-provided payloads; setting the global
