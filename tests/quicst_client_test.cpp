@@ -408,6 +408,10 @@ void test_backpressure(bool webtransport) {
     for (std::uint64_t& stream : streams) {
         CHECK(client.open_stream(StreamDirection::kUnidirectional, stream).ok, "open");
     }
+    // The queue state that a session reads to keep FETCH responses from
+    // filling the queue: empty at first, with the 4 MiB admission budget.
+    const auto idle = client.media_queue_state();
+    CHECK(idle.has_value() && idle->queued_bytes == 0 && idle->capacity == 4u * 1024 * 1024, "empty media queue");
     server.pause(true);
     const std::string payload(kObject, 'p');
     std::size_t accepted = 0;
@@ -422,8 +426,12 @@ void test_backpressure(bool webtransport) {
     }
     // The 4 MiB admission budget, plus what may be on its way.
     CHECK(accepted * kObject < 7'000'000, "admitted while the relay is stalled: " + std::to_string(accepted));
+    const auto stalled = client.media_queue_state();
+    CHECK(stalled.has_value() && stalled->queued_bytes > 0 && stalled->queued_bytes <= stalled->capacity,
+          "media queue filled while the relay is stalled");
     server.pause(false);
     CHECK(eventually([&] { return server.total_bytes() == accepted * kObject; }), "all admitted data arrives");
+    CHECK(eventually([&] { return client.media_queue_state()->queued_bytes == 0; }), "media queue drained");
     CHECK(client.close(0).ok, "close");
 }
 

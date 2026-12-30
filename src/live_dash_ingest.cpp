@@ -729,7 +729,12 @@ bool LiveDashIngestSession::track_published_locked(std::string_view track_name) 
 
 void LiveDashIngestSession::enqueue_locked(LiveObject object) {
     if (media_packaging_ != MediaPackaging::kLoc) {
-        while (queue_.size() >= queue_depth_) queue_.pop_front();
+        while (queue_.size() >= queue_depth_) {
+            const std::string lost = queue_.front().track_name;
+            queue_.pop_front();
+            mark_loss_locked(lost);
+        }
+        if (loss_pending_.erase(object.track_name) != 0) object.follows_loss = true;
         queue_.push_back(std::move(object));
         return;
     }
@@ -740,6 +745,7 @@ void LiveDashIngestSession::enqueue_locked(LiveObject object) {
         closed_ = true;
         return;
     }
+    if (loss_pending_.erase(object.track_name) != 0) object.follows_loss = true;
     queue_.push_back(std::move(object));
     auto byte_count = [&]() {
         std::size_t size = 0;
@@ -753,7 +759,19 @@ void LiveDashIngestSession::enqueue_locked(LiveObject object) {
         std::erase_if(queue_, [&](const LiveObject& queued) {
             return queued.track_name == name && queued.group_id == group;
         });
+        mark_loss_locked(name);
     }
+}
+
+// The track's next Object tells the publisher that an Object was lost here.
+void LiveDashIngestSession::mark_loss_locked(const std::string& track_name) {
+    for (auto& queued : queue_) {
+        if (queued.track_name == track_name) {
+            queued.follows_loss = true;
+            return;
+        }
+    }
+    loss_pending_.insert(track_name);
 }
 
 std::vector<LiveTrack> LiveDashIngestSession::snapshot_tracks_locked() const {

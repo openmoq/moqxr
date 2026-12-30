@@ -471,6 +471,15 @@ int main() {
     std::cerr << "smoke test start" << std::endl;
     std::cerr << "trace " << (trace_enabled() ? "enabled" : "disabled") << std::endl;
 
+    // The queue state a session reads to keep FETCH responses from filling
+    // the media queue: empty, with the admission budget it was built with.
+    {
+        const PicoquicClient client(1234);
+        const auto state = client.media_queue_state();
+        ok &= expect(state.has_value() && state->queued_bytes == 0 && state->capacity == 1234,
+                     "expected an idle picoquic client to report an empty media queue of its capacity");
+    }
+
     SmokeServer server;
     ok &= expect(start_server(server), "expected picoquic smoke server to start");
     if (!ok) {

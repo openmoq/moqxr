@@ -1750,6 +1750,30 @@ int main() {
     }
 
     {
+        // libmoq runs its own session, which never sees the FETCH retention
+        // window, so a window on the libmoq route is refused, not ignored.
+        PublisherConfig config;
+        config.draft_version = DraftVersion::kDraft18;
+        config.fetch_retention.groups = 2;
+        Publisher publisher(config);  // no injected factory
+
+        LiveObjectSource source{
+            .tracks = {LiveTrack{.track_name = "events"}},
+            .next_object = []() { return std::nullopt; },
+        };
+
+        EndpointConfig endpoint;
+        endpoint.transport = TransportKind::kRawQuic;
+        endpoint.host = "relay.example.com";
+        endpoint.port = 443;
+
+        const TransportStatus status = publisher.publish_live_objects(source, endpoint);
+        ok &= expect(!status.ok, "expected fetch retention to fail on the libmoq route");
+        ok &= expect(status.message == "fetch retention is not supported by the libmoq publishing backend",
+                     "expected the libmoq route to name the unsupported fetch retention");
+    }
+
+    {
         // libmoq runs its own WebTransport client, so the reset_stream_at
         // opt-out would be silently ignored; it is refused instead.
         Publisher publisher(PublisherConfig{});  // no injected factory
@@ -1855,6 +1879,42 @@ int main() {
         publisher.set_config(largest);
         ok &= expect(publisher.config().initial_group_id == openmoq::publisher::kMaxGroupId,
                      "expected an initial Group ID of 2^62-1 to be accepted");
+    }
+
+    // Fetch retention: off by default; one window kind; draft 18 only; and
+    // refused by every publish path other than publish_live_objects().
+    {
+        ok &= expect(!default_config.fetch_retention.enabled(), "expected fetch retention off by default");
+        const auto rejects = [](const PublisherConfig& config) {
+            try {
+                Publisher publisher(config);
+            } catch (const std::runtime_error&) {
+                return true;
+            }
+            return false;
+        };
+        PublisherConfig no_bytes;
+        no_bytes.draft_version = DraftVersion::kDraft18;
+        no_bytes.fetch_retention.groups = 2;
+        no_bytes.fetch_retention.max_bytes = 0;
+        ok &= expect(rejects(no_bytes), "expected a zero byte bound to be rejected");
+        PublisherConfig draft22;
+        draft22.fetch_retention.groups = 2;
+        ok &= expect(rejects(draft22), "expected fetch retention on draft 22 to be rejected");
+
+        PublisherConfig usable;
+        usable.draft_version = DraftVersion::kDraft18;
+        usable.fetch_retention.groups = 2;
+        ok &= expect(!rejects(usable), "expected 2 Groups on draft 18 to be accepted");
+        const Publisher publisher(usable);
+        EndpointConfig endpoint;
+        const auto batch = publisher.publish(PreparedPublish{}, endpoint);
+        ok &= expect(!batch.ok && batch.message == "fetch retention applies to publish_live_objects only",
+                     "expected publish() to refuse fetch retention");
+        std::istringstream input;
+        const auto live = publisher.publish_live(input, endpoint);
+        ok &= expect(!live.ok && live.message == "fetch retention applies to publish_live_objects only",
+                     "expected publish_live() to refuse fetch retention");
     }
 
     // end_broadcast on a publisher that never connected reports failure

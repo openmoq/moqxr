@@ -2,6 +2,7 @@
 
 #include "openmoq/publisher/cmsf_packager.h"
 #include "openmoq/publisher/cat4moq.h"
+#include "openmoq/publisher/fetch_retention.h"
 #include "openmoq/publisher/live_object.h"
 #include "openmoq/publisher/media_packaging.h"
 #include "openmoq/publisher/msf_catalog.h"
@@ -181,6 +182,11 @@ public:
         catalog_republish_interval_ = interval;
     }
 
+    // See PublisherConfig::fetch_retention. publish_live_objects() keeps the
+    // media Objects it sends within this window and answers draft 18 FETCH
+    // for them; the other publish paths ignore it.
+    void set_fetch_retention(openmoq::publisher::FetchRetention retention) { fetch_retention_ = retention; }
+
     // See PublisherConfig::moq_impl_id.
     void set_moq_impl_id(bool enabled) {
         moq_impl_id_ = enabled;
@@ -336,6 +342,7 @@ private:
     // alias.
     openmoq::publisher::CatalogPublisher catalog_publisher_;
     std::chrono::seconds catalog_republish_interval_{0};
+    openmoq::publisher::FetchRetention fetch_retention_{};
     std::chrono::steady_clock::time_point last_catalog_published_at_{};
     std::uint64_t catalog_track_alias_ = 0;
     bool catalog_track_alias_known_ = false;

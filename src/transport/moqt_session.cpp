@@ -1,4 +1,5 @@
 #include "openmoq/publisher/transport/moqt_session.h"
+#include "openmoq/publisher/transport/fetch_retention_window.h"
 #include "openmoq/publisher/transport/moqt_control_messages.h"
 #include "openmoq/publisher/cmaf_segmenter.h"
 #include "openmoq/publisher/live_srt_ingest.h"
@@ -12709,6 +12710,45 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
         }
     } active_subscriptions_reset{*counters_};
     std::map<std::uint64_t, std::string> joinable_subscriptions;
+    // Draft 18 FETCH of recent media Objects (PublisherConfig::fetch_retention):
+    // the Objects kept, each subscription's Joining Location (the Largest
+    // Location its SUBSCRIBE_OK reported), and the responses being written.
+    FetchRetentionWindow fetch_window(draft_version == openmoq::publisher::DraftVersion::kDraft18
+                                          ? fetch_retention_
+                                          : openmoq::publisher::FetchRetention{});
+    std::map<std::uint64_t, std::optional<RetainedLocation>> joining_location_by_request;
+    struct MediaFetchWriter {
+        std::string track;
+        // Open until the last Object is written: draft 18 cancels a FETCH
+        // with STOP_SENDING on it.
+        std::uint64_t request_stream_id = 0;
+        std::uint64_t data_stream_id = 0;
+        std::vector<RetainedLocation> objects;
+        std::size_t next = 0;
+        bool descending = false;
+        std::optional<FetchObjectPrior> prior;
+        // The FETCH_HEADER until the first write.
+        std::vector<std::uint8_t> pending;
+    };
+    std::vector<MediaFetchWriter> media_fetches;
+    // A FETCH still open when this publish ends, on any path, is reset with
+    // SESSION_CLOSED (draft 18 section 3.3.3) on both of its streams, so the
+    // subscriber does not wait for Objects that will not come.
+    struct MediaFetchCloser {
+        PublisherTransport& transport;
+        std::vector<MediaFetchWriter>& writers;
+        ~MediaFetchCloser() {
+            constexpr std::uint64_t kSessionClosed = 0x3;
+            for (const MediaFetchWriter& writer : writers) {
+                try {
+                    static_cast<void>(transport.reset_stream(writer.data_stream_id, kSessionClosed));
+                    static_cast<void>(transport.reset_stream(writer.request_stream_id, kSessionClosed));
+                } catch (...) {
+                    // A destructor must not throw; the session is ending anyway.
+                }
+            }
+        }
+    } media_fetch_closer{transport_, media_fetches};
     std::set<std::pair<std::vector<std::string>, std::string>> established_subscription_tracks;
     std::vector<std::vector<std::string>> established_namespace_prefixes;
     DiscoveryRequests discovery_requests;
@@ -12876,6 +12916,9 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
         }
         established_subscription_tracks.insert(subscription_key);
         joinable_subscriptions.insert_or_assign(subscribe.request_id, subscribe.track_name);
+        joining_location_by_request.insert_or_assign(
+            subscribe.request_id,
+            largest ? std::optional<RetainedLocation>(RetainedLocation{largest->first, largest->second}) : std::nullopt);
         // A catalog subscriber that comes after the catalog went out still
         // needs it (MSF section 5). As in publish_live(), a draft-21+ fill
         // that covers the catalog is served here, and otherwise
@@ -12998,7 +13041,212 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
         return TransportStatus::success();
     };
 
+    // A draft 18 FETCH of a media track, answered from fetch_window: nullopt
+    // when the FETCH is not for a media track, so that the catalog path
+    // answers it. The FETCH_OK goes out at once; the Objects follow from
+    // pump_media_fetches().
+    const auto start_media_fetch = [&](std::uint64_t request_stream_id,
+                                       std::span<const std::uint8_t> request_bytes) -> std::optional<TransportStatus> {
+        FetchMessage fetch;
+        if (!decode_fetch_message(request_bytes, draft_version, fetch)) return std::nullopt;
+        const auto is_media = [&](const std::string& name) {
+            return name != "catalog" && alias_by_track.contains(name);
+        };
+        std::string track;
+        if (fetch.fetch_type == 0x1) {
+            if (!namespace_matches(fetch.track_namespace, track_namespace_) || !is_media(fetch.track_name)) {
+                return std::nullopt;
+            }
+            track = fetch.track_name;
+        } else {
+            const auto joined = joinable_subscriptions.find(fetch.joining_request_id);
+            if (joined == joinable_subscriptions.end() || !is_media(joined->second)) return std::nullopt;
+            track = joined->second;
+        }
+        const TransportStatus token_status = authorization_token_status(
+            transport_, fetch.malformed_authorization_token, fetch.authorization_token_cache_overflow,
+            fetch.unknown_authorization_token_alias);
+        if (!token_status.ok) return token_status;
+        const TransportStatus id_status = peer_request_ids.validate(transport_, fetch.request_id);
+        if (!id_status.ok) return id_status;
+        const auto refuse = [&](std::uint64_t code, std::string_view reason) {
+            return transport_.write_stream(
+                request_stream_id, encode_request_error_message(draft_version, fetch.request_id, code, 0, reason), true);
+        };
+        constexpr std::uint64_t kInvalidRange = 0x11;
+
+        // Draft 18 section 10.12.2.1: a Joining FETCH ends at its
+        // subscription's Joining Location, inclusive.
+        RetainedLocation start{fetch.start_group, fetch.start_object};
+        RetainedLocation end{fetch.end_group, fetch.end_object};
+        if (fetch.fetch_type != 0x1) {
+            const auto joining = joining_location_by_request.find(fetch.joining_request_id);
+            if (joining == joining_location_by_request.end() || !joining->second) {
+                return refuse(kInvalidRange, "no objects published");
+            }
+            // Draft 18 section 10.12.2: not on a subscription in Forward State 0.
+            const auto joined = active_subscriptions.find(fetch.joining_request_id);
+            if (joined != active_subscriptions.end() && joined->second.forward == 0) {
+                return refuse(kInvalidRange, "joining subscription does not forward");
+            }
+            const RetainedLocation location = *joining->second;
+            if (fetch.joining_start > location.group_id) {
+                return refuse(kInvalidRange, "joining start is past the largest object");
+            }
+            start = RetainedLocation{
+                fetch.fetch_type == 0x2 ? location.group_id - fetch.joining_start : fetch.joining_start, 0};
+            end = RetainedLocation{location.group_id, location.object_id + 1};
+        }
+        const bool descending = fetch.group_order == 0x2;
+        auto resolved = resolve_media_fetch(fetch_window, track, start, end, descending);
+        if (const auto* refusal = std::get_if<MediaFetchRefusal>(&resolved)) {
+            return refuse(refusal->code, refusal->reason);
+        }
+        MediaFetchRange& range = std::get<MediaFetchRange>(resolved);
+        std::uint64_t data_stream_id = 0;
+        TransportStatus status = transport_.open_stream(StreamDirection::kUnidirectional, data_stream_id);
+        if (!status.ok) return status;
+        status = transport_.write_stream(
+            request_stream_id,
+            encode_fetch_ok_message(draft_version, false, static_cast<std::size_t>(range.end.group_id),
+                                    static_cast<std::size_t>(range.end.object_id)),
+            false);
+        if (!status.ok) return status;
+        // Draft 18 section 11.4.4: an evicted start opens the response with an
+        // End of Unknown Range marker, the first item, so its IDs are
+        // absolute; the first Object then takes the marker's Location as its
+        // prior.
+        std::vector<std::uint8_t> pending = encode_fetch_header(draft_version, fetch.request_id);
+        std::optional<FetchObjectPrior> prior;
+        if (range.unknown_through) {
+            const std::vector<std::uint8_t> marker = encode_fetch_end_of_range(
+                draft_version, range.unknown_through->group_id, range.unknown_through->object_id, true);
+            pending.insert(pending.end(), marker.begin(), marker.end());
+            prior = FetchObjectPrior{range.unknown_through->group_id, range.unknown_through->object_id, false};
+        }
+        media_fetches.push_back(MediaFetchWriter{
+            .track = std::move(track),
+            .request_stream_id = request_stream_id,
+            .data_stream_id = data_stream_id,
+            .objects = std::move(range.objects),
+            .next = 0,
+            .descending = descending,
+            .prior = prior,
+            .pending = std::move(pending),
+        });
+        return TransportStatus::success();
+    };
+    // Writes the FETCH responses without holding back live Objects: they go
+    // through try_write_object at the lowest transport priority, and only
+    // while the media queue is under a quarter full (one Object per call when
+    // the transport does not report its queue), so live Objects always find
+    // room. An Object that left the window before its turn ends the response
+    // with UNKNOWN_OBJECT_STATUS (draft 18 section 10.12.3); a stream the
+    // subscriber stopped is dropped.
+    const auto pump_media_fetches = [&]() {
+        constexpr std::uint64_t kInternalError = 0x0;
+        constexpr std::uint64_t kUnknownObjectStatus = 0x6;
+        constexpr std::uint8_t kFetchTransportPriority = 255;
+        bool wrote = false;
+        for (auto writer = media_fetches.begin(); writer != media_fetches.end();) {
+            bool finished = false;
+            bool failed = false;
+            if (writer->objects.empty()) {
+                // No Object in the range (draft 18 section 10.12.3): the
+                // FETCH_HEADER, and the End of Unknown Range marker when the
+                // range was evicted, then a FIN.
+                ObjectWriteOptions options;
+                options.transport_priority = kFetchTransportPriority;
+                const ObjectWriteResult result =
+                    transport_.try_write_object(writer->data_stream_id, writer->pending, true, options);
+                finished = result.disposition != ObjectWriteDisposition::kWouldBlock;
+                failed = result.disposition == ObjectWriteDisposition::kFailed;
+            }
+            while (writer->next < writer->objects.size()) {
+                const RetainedLocation at = writer->objects[writer->next];
+                const RetainedObject* object = fetch_window.find(writer->track, at);
+                if (object == nullptr) {
+                    static_cast<void>(transport_.reset_stream(writer->data_stream_id, kUnknownObjectStatus));
+                    finished = true;
+                    failed = true;
+                    break;
+                }
+                std::vector<std::uint8_t> bytes = writer->pending;
+                try {
+                    const std::vector<std::uint8_t> encoded =
+                        encode_fetch_object(draft_version, at.group_id, at.object_id, object->publisher_priority,
+                                            object->payload, writer->prior, object->subgroup_id, object->properties);
+                    bytes.insert(bytes.end(), encoded.begin(), encoded.end());
+                } catch (const std::exception& error) {
+                    // The window keeps Objects before any live check, so one
+                    // can fail to encode (a duplicate property ID): it ends
+                    // this FETCH only, as on the live path.
+                    std::cerr << "[moqt-session] live: media FETCH Object not encodable track=" << writer->track
+                              << ": " << error.what() << '\n';
+                    static_cast<void>(transport_.reset_stream(writer->data_stream_id, kInternalError));
+                    finished = true;
+                    failed = true;
+                    break;
+                }
+                const auto queue = transport_.media_queue_state();
+                const bool room = queue ? queue->queued_bytes == 0 ||
+                                              queue->queued_bytes + bytes.size() <= queue->capacity / 4
+                                        : !wrote;
+                if (!room) break;
+                const bool last = writer->next + 1 == writer->objects.size();
+                ObjectWriteOptions options;
+                options.transport_priority = kFetchTransportPriority;
+                const ObjectWriteResult result =
+                    transport_.try_write_object(writer->data_stream_id, bytes, last, options);
+                if (result.disposition == ObjectWriteDisposition::kWouldBlock) break;
+                if (result.disposition == ObjectWriteDisposition::kFailed) {
+                    // The transport refused the Object without closing the
+                    // stream (an Object over its admission budget).
+                    static_cast<void>(transport_.reset_stream(writer->data_stream_id, kInternalError));
+                    finished = true;
+                    failed = true;
+                    break;
+                }
+                wrote = true;
+                writer->pending.clear();
+                writer->prior = FetchObjectPrior{at.group_id, at.object_id, writer->descending};
+                ++writer->next;
+                finished = last;
+            }
+            if (finished) {
+                // The data stream is done: close the request stream too, with a
+                // FIN after a complete response, else with a reset.
+                if (failed || !transport_.write_stream(writer->request_stream_id, {}, true).ok) {
+                    static_cast<void>(transport_.reset_stream(writer->request_stream_id, kCancelledErrorCode));
+                }
+            }
+            writer = finished ? media_fetches.erase(writer) : std::next(writer);
+        }
+    };
+    // Draft 18 section 5.2 (Fetch State Management): a subscriber cancels a
+    // FETCH with STOP_SENDING on its request stream, and may also stop the
+    // data stream; the publisher resets both. Runs before the media stop
+    // dispatch, which acknowledges, and so forgets, stops it does not own.
+    const auto cancel_stopped_media_fetches = [&]() {
+        for (auto writer = media_fetches.begin(); writer != media_fetches.end();) {
+            const std::uint64_t request_stream = writer->request_stream_id;
+            const std::uint64_t data_stream = writer->data_stream_id;
+            const bool request_stopped = transport_.media_stream_peer_stopped(request_stream);
+            const bool data_stopped = transport_.media_stream_peer_stopped(data_stream);
+            if (!request_stopped && !data_stopped && !transport_.stream_peer_reset_error(request_stream)) {
+                ++writer;
+                continue;
+            }
+            std::cerr << "[moqt-session] live: subscriber cancelled media FETCH track=" << writer->track << '\n';
+            static_cast<void>(transport_.reset_stream(data_stream, kCancelledErrorCode));
+            static_cast<void>(transport_.reset_stream(request_stream, kCancelledErrorCode));
+            if (request_stopped) transport_.acknowledge_media_stream_peer_stopped(request_stream);
+            if (data_stopped) transport_.acknowledge_media_stream_peer_stopped(data_stream);
+            writer = media_fetches.erase(writer);
+        }
+    };
     const auto dispatch_stream_events = [&]() -> TransportStatus {
+        cancel_stopped_media_fetches();
         const TransportStatus teardown_status = end_cancelled_subscriptions();
         return teardown_status.ok ? dispatch_peer_stopped_media_streams(transport_, live_senders)
                                   : teardown_status;
@@ -13298,6 +13546,12 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
                     continue;
                 }
 
+                if (request_type == 0x16 && fetch_window.enabled()) {
+                    if (const auto media_status = start_media_fetch(request_stream_id, request_bytes)) {
+                        if (!media_status->ok) return *media_status;
+                        continue;
+                    }
+                }
                 if (is_draft18_or_later(draft_version) &&
                     (request_type == 0x16 || request_type == 0x0d)) {
                     const auto response_status = serve_track_status_or_fetch(
@@ -13645,6 +13899,7 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
             }
             active_subscription_stream_ids.erase(request_id);
             joinable_subscriptions.erase(request_id);
+            joining_location_by_request.erase(request_id);
             it = active_subscriptions.erase(it);
         }
         const auto published_it = published_track_request_ids.find(name);
@@ -13824,6 +14079,12 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
         if (!status.ok) {
             return status;
         }
+        if (fetch_window.enabled()) {
+            // A FETCH accepted above may already be cancelled: its
+            // STOP_SENDING can arrive with it.
+            cancel_stopped_media_fetches();
+            pump_media_fetches();
+        }
         counters_->set_active_subscriptions(active_subscriptions.size());
         // As the gates below: without request streams an auto-forwarded
         // publish sends every track once the catalog is out; otherwise a
@@ -14002,6 +14263,25 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
             }
             continue;
         }
+        // Every media Object the source produces is kept for FETCH, whether
+        // or not it goes out live: a relay that lost one, or a subscriber
+        // that joins late, fetches it from here.
+        if (fetch_window.enabled()) {
+            if (next->follows_loss) {
+                fetch_window.lost_before(next->track_name, static_cast<std::uint64_t>(next->group_id),
+                                         static_cast<std::uint64_t>(next->object_id));
+            }
+            fetch_window.retain(next->track_name,
+                                RetainedObject{
+                                    .group_id = static_cast<std::uint64_t>(next->group_id),
+                                    .subgroup_id = next->subgroup_id,
+                                    .object_id = static_cast<std::uint64_t>(next->object_id),
+                                    .publisher_priority = track_properties_.effective(next->track_name),
+                                    .properties = next->properties,
+                                    .payload = next->payload,
+                                },
+                                now_function_());
+        }
         if (auto_forward_ && !live_object_catalog_sent) {
             if (loc_tracks.contains(next->track_name)) loc_waiting_for_group.insert(next->track_name);
             counters_->record_skipped(next->track_name, SkipReason::kNoSubscription);
@@ -14171,6 +14451,7 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
                                 static_cast<std::uint64_t>(next->object_id),
                                 next->payload.size());
         last_group_id_by_track[next->track_name] = static_cast<std::uint64_t>(next->group_id);
+
         if (stop_requested_.load(std::memory_order_acquire)) {
             break;
         }

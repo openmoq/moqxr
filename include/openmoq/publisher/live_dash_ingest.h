@@ -138,6 +138,7 @@ private:
                             std::string_view path,
                             const StreamingBoxResult& box);
     void enqueue_locked(LiveObject object);
+    void mark_loss_locked(const std::string& track_name);
     bool track_published_locked(std::string_view track_name) const;
     std::vector<LiveTrack> snapshot_tracks_locked() const;
     LiveObject build_catalog_locked();
@@ -150,6 +151,8 @@ private:
     std::map<std::string, std::unique_ptr<LocmafEncoder>> locmaf_encoders_;
     std::map<std::string, std::shared_ptr<LocTrackEncoder>> loc_encoders_;
     std::map<std::string, std::size_t> loc_dropped_group_;
+    // Tracks that lost an Object with none of their Objects left in the queue.
+    std::set<std::string> loss_pending_;
     std::string encoding_error_;
     std::size_t queue_depth_ = 0;
     std::map<std::string, PathState> paths_;

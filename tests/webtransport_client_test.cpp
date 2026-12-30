@@ -81,6 +81,16 @@ int main() {
     }
 
     {
+        // The queue state a session reads to keep FETCH responses from
+        // filling the media queue: empty, with the admission budget it was
+        // built with. A build without picoquic reports nothing.
+        const WebTransportClient client(1234);
+        const auto state = client.media_queue_state();
+        ok &= expect(!state.has_value() || (state->queued_bytes == 0 && state->capacity == 1234),
+                     "expected an idle WebTransport client to report an empty media queue of its capacity");
+    }
+
+    {
         WebTransportClient client;
         const auto status = client.close(0);
         ok &= expect(status.ok, "expected close on idle client to succeed");

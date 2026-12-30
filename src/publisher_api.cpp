@@ -39,6 +39,12 @@ void validate_packaging(const PublisherConfig& config) {
     if (config.publisher_priorities && !is_draft18_or_later(config.draft_version)) {
         throw std::runtime_error("publisher priorities require draft 18 or later");
     }
+    if (const std::string error = fetch_retention_error(config.fetch_retention); !error.empty()) {
+        throw std::runtime_error(error);
+    }
+    if (config.fetch_retention.enabled() && config.draft_version != DraftVersion::kDraft18) {
+        throw std::runtime_error("fetch retention requires draft 18");
+    }
     if (config.media_packaging == MediaPackaging::kLoc) {
         if (!is_draft18_or_later(config.draft_version)) throw std::runtime_error("LOC-05 requires draft 18 or later");
         if (!config.split_cmaf_chunks || config.live_stream_per_object) throw std::runtime_error("LOC requires one sample per object and a stream per GOP");
@@ -215,6 +221,9 @@ transport::TransportStatus prepare_migration(const transport::TransportStatus& s
     }
 }
 
+// Only MoqtSession::publish_live_objects keeps media Objects for FETCH.
+constexpr const char* kFetchRetentionLiveObjectsOnly = "fetch retention applies to publish_live_objects only";
+
 #ifdef OPENMOQ_ENABLE_LIBMOQ_PUBLISHER
 // libmoq publishes drafts 16, 18 and 22; other drafts use MoqtSession.
 bool libmoq_publishes_draft(DraftVersion draft) {
@@ -234,6 +243,9 @@ constexpr const char* kLibmoqVideoAltGroupUnsupported =
 // libmoq sends its own PUBLISH and SUBSCRIBE_OK and schedules its own streams.
 constexpr const char* kLibmoqPublisherPrioritiesUnsupported =
     "publisher priorities are not supported by the libmoq publishing backend";
+// libmoq runs its own session, which never sees this window.
+constexpr const char* kLibmoqFetchRetentionUnsupported =
+    "fetch retention is not supported by the libmoq publishing backend";
 
 // libmoq builds that backend's catalog itself. A moq5 whose sender takes
 // catalog_revision is given msf_version; an older one always writes MSF-01
@@ -409,6 +421,9 @@ transport::TransportStatus Publisher::publish(const PreparedPublish& prepared,
                                               const transport::EndpointConfig& endpoint,
                                               const transport::TlsConfig& tls,
                                               bool endpoint_alpn_overridden) const {
+    if (config_.fetch_retention.enabled()) {
+        return transport::TransportStatus::failure(kFetchRetentionLiveObjectsOnly);
+    }
 #ifdef OPENMOQ_ENABLE_LIBMOQ_PUBLISHER
     // Batch publishing on drafts 16 and 18 prefers the libmoq service tier
     // unless a custom TransportFactory was injected (tests still exercise the
@@ -605,6 +620,9 @@ transport::TransportStatus Publisher::publish_live(const LiveIngestConfig& inges
                                                    const transport::TlsConfig& tls,
                                                    bool endpoint_alpn_overridden,
                                                    LiveResumeState* resume) const {
+    if (config_.fetch_retention.enabled()) {
+        return transport::TransportStatus::failure(kFetchRetentionLiveObjectsOnly);
+    }
 #ifdef OPENMOQ_ENABLE_LIBMOQ_PUBLISHER
     if (routes_to_libmoq() && (ingest.use_stdin || !ingest.srt_callers.empty()) && config_.publisher_priorities) {
         return transport::TransportStatus::failure(kLibmoqPublisherPrioritiesUnsupported);
@@ -918,6 +936,9 @@ transport::TransportStatus Publisher::publish_live_objects(const LiveObjectSourc
         if (config_.initial_group_id != 0) {
             return transport::TransportStatus::failure(kLibmoqInitialGroupIdUnsupported);
         }
+        if (config_.fetch_retention.enabled()) {
+            return transport::TransportStatus::failure(kLibmoqFetchRetentionUnsupported);
+        }
         if (config_.publisher_priorities) {
             return transport::TransportStatus::failure(kLibmoqPublisherPrioritiesUnsupported);
         }
@@ -1040,6 +1061,7 @@ transport::TransportStatus Publisher::publish_live_objects(const LiveObjectSourc
             config_.authorization);
         active->session->set_publish_counters(counters_);
         active->session->set_catalog_republish_interval(config_.catalog_republish_interval);
+        active->session->set_fetch_retention(config_.fetch_retention);
         active->session->set_preannounce_tracks(config_.preannounce_tracks);
         active->session->set_moq_impl_id(config_.moq_impl_id);
         active->session->set_await_subscriber_indefinitely(config_.await_subscriber_indefinitely);

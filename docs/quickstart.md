@@ -262,6 +262,11 @@ equivalent is `PublisherConfig::moq_impl_id`.
 - `--catalog-republish-interval <seconds>` republishes the catalog at that
   interval so it does not fall out of a relay cache. The default 0 disables
   republication.
+- `--fetch-retention-groups <N>` keeps the last N complete Groups of each
+  media track, so that the publisher can answer FETCH for them, for example
+  from a relay that missed an Object. LL-DASH ingest (`--live-source dash`) on
+  `--draft 18` only. Without it, every media FETCH is declined with
+  `NOT_SUPPORTED`.
 - `--version` (or `-V`) prints the version and commit and exits; `--help` (or
   `-h`) prints the usage.
 

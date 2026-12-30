@@ -709,6 +709,7 @@ add_library(openmoq_publisher_lib
     src/publisher_priority.cpp
     src/track_properties.cpp
     src/transport/connect_failure_kind.cpp
+    src/transport/fetch_retention_window.cpp
     src/transport/libmoq_publisher.cpp
     src/transport/moqt_control_messages.cpp
     src/transport/moqt_session.cpp
@@ -1033,6 +1034,13 @@ if(OPENMOQ_BUILD_TESTS)
     target_link_libraries(openmoq-publisher-endpoint-failover-tests PRIVATE openmoq_publisher_lib)
     add_test(NAME openmoq-publisher-endpoint-failover-tests
         COMMAND openmoq-publisher-endpoint-failover-tests)
+
+    add_executable(openmoq-publisher-fetch-retention-window-tests
+        tests/fetch_retention_window_test.cpp
+    )
+    target_link_libraries(openmoq-publisher-fetch-retention-window-tests PRIVATE openmoq_publisher_lib)
+    add_test(NAME openmoq-publisher-fetch-retention-window-tests
+        COMMAND openmoq-publisher-fetch-retention-window-tests)
 
     add_executable(openmoq-publisher-live-srt-config-tests
         tests/live_srt_config_test.cpp
