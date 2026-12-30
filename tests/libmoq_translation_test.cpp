@@ -150,6 +150,32 @@ PublishPlan make_plan() {
 int main() {
     bool ok = true;
 
+#ifdef OPENMOQ_HAS_LIBMOQ_QUICST
+    // quicst carries WebTransport: an https:// publish is connected, not refused.
+    // Nothing listens on the port, so it still fails, but in the transport.
+    {
+        PublisherConfig config;
+        config.draft_version = DraftVersion::kDraft18;
+        config.libmoq_backend = LibmoqBackend::kQuicst;
+        config.track_namespace = "quicst/webtransport";
+        config.subscriber_timeout = std::chrono::seconds(1);
+        EndpointConfig endpoint;
+        endpoint.transport = TransportKind::kWebTransport;
+        endpoint.host = "127.0.0.1";
+        endpoint.port = 1;
+        endpoint.path = "/moq";
+        TlsConfig tls;
+        tls.insecure_skip_verify = true;
+        LibmoqPublishStats stats;
+        const TransportStatus status =
+            publish_plan_via_libmoq(PublishPlan{}, config, endpoint, tls, stats);
+        std::cout << "quicst over WebTransport to a closed port: " << status.message << '\n';
+        ok &= expect(!status.ok && status.message.find("raw QUIC only") == std::string::npos &&
+                         status.message.find("endpoint connect failed") == std::string::npos,
+                     "quicst must accept --transport webtransport");
+    }
+#endif
+
     // Configured credentials must never disappear when selecting a backend.
     // Draft 14 and empty inputs make the unguarded implementation fail locally,
     // so this regression does not need a network connection even in its RED run.
