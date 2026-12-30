@@ -64,7 +64,7 @@ public:
     void retain(const std::string& track,
                 RetainedObject object,
                 Clock::time_point now);
-    // Forgets a track, for example once it has ended.
+    // Forgets a track, once it has ended and no FETCH still reads from it.
     void drop_track(const std::string& track);
     // The source lost an Object of the track before {group, object}: every
     // Group that can hold it is evicted, and the rest of the Group in
