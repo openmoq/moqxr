@@ -12731,6 +12731,9 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
         std::vector<std::uint8_t> pending;
     };
     std::vector<MediaFetchWriter> media_fetches;
+    // Tracks that ended with Objects still in fetch_window; see
+    // release_ended_tracks().
+    std::set<std::string> ended_retained_tracks;
     // A FETCH still open when this publish ends, on any path, is reset with
     // SESSION_CLOSED (draft 18 section 3.3.3) on both of its streams, so the
     // subscriber does not wait for Objects that will not come.
@@ -13222,6 +13225,17 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
             }
             writer = finished ? media_fetches.erase(writer) : std::next(writer);
         }
+    };
+    // An ended track takes no new FETCH, so its Objects leave the window and
+    // free their bytes for the live tracks. Not at once: a FETCH accepted
+    // before the end still reads its Objects from the window.
+    const auto release_ended_tracks = [&]() {
+        std::erase_if(ended_retained_tracks, [&](const std::string& name) {
+            const bool in_use = std::any_of(media_fetches.begin(), media_fetches.end(),
+                                            [&](const MediaFetchWriter& writer) { return writer.track == name; });
+            if (!in_use) fetch_window.drop_track(name);
+            return !in_use;
+        });
     };
     // Draft 18 section 5.2 (Fetch State Management): a subscriber cancels a
     // FETCH with STOP_SENDING on its request stream, and may also stop the
@@ -13917,6 +13931,7 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
         subscribed_tracks.erase(name);
         alias_by_track.erase(name);
         ended_tracks.insert(name);
+        if (fetch_window.enabled()) ended_retained_tracks.insert(name);
         return TransportStatus::success();
     };
     // Sends one source catalog Object on the given sender.
@@ -14084,6 +14099,7 @@ TransportStatus MoqtSession::publish_live_objects(const openmoq::publisher::Live
             // STOP_SENDING can arrive with it.
             cancel_stopped_media_fetches();
             pump_media_fetches();
+            release_ended_tracks();
         }
         counters_->set_active_subscriptions(active_subscriptions.size());
         // As the gates below: without request streams an auto-forwarded

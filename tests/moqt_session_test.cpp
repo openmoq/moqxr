@@ -4355,10 +4355,12 @@ int main() {
         };
         std::vector<std::uint8_t> ns_field{1, static_cast<std::uint8_t>(kTestTrackNamespace.size())};
         ns_field.insert(ns_field.end(), kTestTrackNamespace.begin(), kTestTrackNamespace.end());
-        const auto standalone_fetch = [&](std::uint8_t request_id, std::vector<std::uint8_t> range) {
+        const auto standalone_fetch = [&](std::uint8_t request_id, std::vector<std::uint8_t> range,
+                                          std::string_view track = "video") {
             std::vector<std::uint8_t> body{request_id, 1};
             body.insert(body.end(), ns_field.begin(), ns_field.end());
-            body.insert(body.end(), {5, 'v', 'i', 'd', 'e', 'o'});
+            body.push_back(static_cast<std::uint8_t>(track.size()));
+            body.insert(body.end(), track.begin(), track.end());
             body.insert(body.end(), range.begin(), range.end());
             body.push_back(0);
             return framed(0x16, body);
@@ -4977,6 +4979,92 @@ int main() {
             ok &= expect(result.status.ok && data_stream && was_reset(result.transport, data_stream, 0x3) &&
                              was_reset(result.transport, 5, 0x3),
                          "a publish that ends during a FETCH resets both FETCH streams with SESSION_CLOSED");
+        }
+        // A track that ends gives its bytes back, but only once a FETCH being
+        // answered from them is complete. max_bytes holds two Groups: with
+        // "audio" gone, Groups 0 and 1 of "video" both fit; with it still
+        // kept, Group 0 of "video", the oldest, would be evicted.
+        for (const bool fetch_in_progress : {false, true}) {
+            MockTransport transport;
+            transport.reads[3].push_back(encode_server_setup_message({.draft = draft, .max_request_id = 100}));
+            transport.reads[0].push_back(encode_publish_namespace_ok_message(draft, 0));
+            transport.reads[1].push_back(encode_subscribe_message(1, kTestTrackNamespace, "catalog", 1, draft));
+            transport.reads[5].push_back(encode_subscribe_message(3, kTestTrackNamespace, "video", 1, draft));
+            for (const std::uint64_t stream : {1, 5, 9, 13}) transport.keep_open_streams.insert(stream);
+            bool room = false;
+            transport.on_try_write_object = [&](MockTransport&, const MockTransport::ObjectWriteEvent& event) {
+                return ObjectWriteResult{event.options.transport_priority == 255 && !room
+                                             ? ObjectWriteDisposition::kWouldBlock
+                                             : ObjectWriteDisposition::kAccepted,
+                                         {}};
+            };
+            const auto group_of = [&](const char* track, std::size_t group, std::size_t id) {
+                LiveObject object = media_object(group, id);
+                object.track_name = track;
+                return object;
+            };
+            // What the source does at each poll; nothing at the others.
+            std::map<std::size_t, std::function<std::optional<LiveObject>()>> steps;
+            steps[1] = [] { return LiveObject{.track_name = "catalog", .payload = {'C'}}; };
+            for (std::size_t id = 0; id < 3; ++id) {
+                steps[2 + id] = [&, id] { return group_of("video", 0, id); };
+                steps[5 + id] = [&, id] { return group_of("audio", 0, id); };
+                steps[40 + id] = [&, id] { return group_of("video", 1, id); };
+            }
+            if (fetch_in_progress) {
+                steps[10] = [&]() -> std::optional<LiveObject> {
+                    transport.reads[9].push_back(standalone_fetch(5, {0, 0, 0, 0}, "audio"));
+                    return std::nullopt;
+                };
+            }
+            steps[20] = [] { return LiveObject{.track_name = "audio", .ends_track = true}; };
+            steps[30] = [&]() -> std::optional<LiveObject> {
+                room = true;
+                return std::nullopt;
+            };
+            steps[50] = [&]() -> std::optional<LiveObject> {
+                transport.reads[13].push_back(standalone_fetch(7, {0, 0, 1, 0}));
+                return std::nullopt;
+            };
+            std::size_t polls = 0;
+            LiveObjectSource source{
+                .tracks = {LiveTrack{.track_name = "catalog"}, LiveTrack{.track_name = "video"},
+                           LiveTrack{.track_name = "audio"}},
+                .next_object = [&]() -> std::optional<LiveObject> {
+                    const auto step = steps.find(++polls);
+                    return step == steps.end() ? std::nullopt : step->second();
+                },
+                .is_finished = [&]() { return polls > 100; },
+                .catalog_mode = LiveCatalogMode::kSourceObject,
+            };
+            MoqtSession session(transport, std::string(kTestTrackNamespace), false, false, false,
+                                std::chrono::seconds(1));
+            session.set_fetch_retention(FetchRetention{.groups = 2, .max_bytes = 12});
+            TransportStatus run_status = session.connect(endpoint, tls);
+            if (run_status.ok) run_status = session.publish_live_objects(source, draft);
+            const std::string label = fetch_in_progress ? "track ended during its FETCH: " : "track ended: ";
+            ok &= expect(run_status.ok, label + "the session publishes: " + run_status.message);
+            if (fetch_in_progress) {
+                const auto [stream, bytes, fin, lowest] = fetch_stream(transport, 5);
+                static_cast<void>(lowest);
+                std::vector<std::uint8_t> written;
+                for (const auto& write : transport.writes) {
+                    if (stream && write.stream_id == *stream) {
+                        written.insert(written.end(), write.bytes.begin(), write.bytes.end());
+                    }
+                }
+                static_cast<void>(bytes);
+                ok &= expect(stream && fin && written == expected_stream(5, {{0, 0}, {0, 1}, {0, 2}}) &&
+                                 request_finished(transport, 9) &&
+                                 std::none_of(transport.reset_calls.begin(), transport.reset_calls.end(),
+                                              [&](const auto& call) { return call.first == 9 || call.first == *stream; }),
+                             label + "the FETCH in progress is answered in full, without a reset");
+            }
+            const auto [stream, bytes, fin, lowest] = fetch_stream(transport, 7);
+            static_cast<void>(lowest);
+            ok &= expect(stream && fin &&
+                             bytes == expected_stream(7, {{0, 0}, {0, 1}, {0, 2}, {1, 0}, {1, 1}, {1, 2}}),
+                         label + "its bytes are free, so both Groups of the other track are kept");
         }
     }
     {
