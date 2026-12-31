@@ -81,6 +81,7 @@ struct SilentServer {
     bool stop_requested = false;
     bool loop_exited = false;
     bool connect_accepted = false;
+    std::string connect_authority;
     // Cleared to stand in for relays (moqx, moxygen) that omit reset_stream_at.
     bool advertise_reset_stream_at = true;
     std::size_t stream_bytes_received = 0;
@@ -166,6 +167,9 @@ int silent_path_callback(picoquic_cnx_t* cnx,
         std::lock_guard<std::mutex> lock(server->mutex);
         server->control_stream_ctx = stream_ctx;
         server->connect_accepted = true;
+        if (const char* authority = picowt_get_authority(stream_ctx); authority != nullptr) {
+            server->connect_authority = authority;
+        }
         server->condition.notify_all();
     } else if (event == picohttp_callback_post_data || event == picohttp_callback_post_fin) {
         // Count application stream bytes so the drain scenario can verify
@@ -717,6 +721,8 @@ int main() {
         std::unique_lock<std::mutex> lock(server.mutex);
         ok &= expect(server.condition.wait_for(lock, std::chrono::seconds(5), [&] { return server.connect_accepted; }),
                      "expected server to observe the CONNECT");
+        ok &= expect(server.connect_authority == "127.0.0.1:" + std::to_string(server.port),
+                     "expected the CONNECT authority to name host and port, got " + server.connect_authority);
     }
 
     // The peer never closes QUIC. close() must still complete in bounded time.

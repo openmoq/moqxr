@@ -39,6 +39,7 @@
 #include "tls_verification.h"
 #include "peer_close.h"
 #include "picoquic_stream_errors.h"
+#include "relay_authority.h"
 #include "webtransport_error_codes.h"
 #include "webtransport_requirements.h"
 #endif
@@ -1216,7 +1217,7 @@ TransportStatus WebTransportClient::connect() {
     // hostname-based :authority so relays can route the request correctly.
     const std::string_view authority_host =
         (!is_name && !endpoint_->sni.empty()) ? std::string_view(endpoint_->sni) : std::string_view(endpoint_->host);
-    std::string authority = std::string(authority_host) + ":" + std::to_string(endpoint_->port);
+    const std::string authority = relay_authority(authority_host, endpoint_->port);
     if (picowt_connect(impl_->cnx,
                        impl_->h3_ctx,
                        impl_->control_stream_ctx,
